@@ -18,12 +18,12 @@ logic is one change instead of three.
 Two things to know about the reference:
 
 - `uses:` refers to another repository, so it must be a full
-  `Brewforge/.github/...@main` reference. Nothing here can be addressed as
+  `Brewforge/.github/...@v1` reference. Nothing here can be addressed as
   `./actions/...` from a reusable workflow: relative paths resolve against the
   **caller's** checkout, not against this repository.
 - The scripts sit inside the composite actions and are addressed with
   `${{ github.action_path }}`, so the code that runs and the ref the caller pins
-  (`@main`) are the same thing, with no second checkout to keep in sync.
+  (`@v1`) are the same thing, with no second checkout to keep in sync.
 
 ## Caller: validation
 
@@ -43,7 +43,7 @@ permissions:
 
 jobs:
   validate:
-    uses: Brewforge/.github/.github/workflows/tap-validate.yml@main
+    uses: Brewforge/.github/.github/workflows/tap-validate.yml@v1
     with:
       tap: brewforge/chinese
     secrets: inherit
@@ -85,7 +85,7 @@ permissions:
 
 jobs:
   auto-merge-prs:
-    uses: Brewforge/.github/.github/workflows/tap-automerge.yml@main
+    uses: Brewforge/.github/.github/workflows/tap-automerge.yml@v1
     secrets: inherit
 ```
 
@@ -115,7 +115,7 @@ permissions:
 
 jobs:
   bump:
-    uses: Brewforge/.github/.github/workflows/tap-bump.yml@main
+    uses: Brewforge/.github/.github/workflows/tap-bump.yml@v1
     with:
       tap: brewforge/chinese
     secrets: inherit
@@ -144,14 +144,17 @@ merging but cannot push bump branches as the bot.
 
 ## Changing this
 
-- Pin callers to `@main` while the three taps are being unified; switch to a tag
-  (`@v1`) when a change here should not reach the taps immediately.
-- Every change here runs in three repositories at once. A pull request that
-  touches `tap-validate.yml` should be tried on one tap before the others pick
-  it up, which is what the pin is for.
-- `actionlint` and `shellcheck` are the local checks:
+Callers pin `@v1`, a moving major tag. Landing a change here does not reach the
+taps until that tag moves, which is the point: the three taps share one
+implementation, but not every commit to it.
 
-  ```bash
-  actionlint .github/workflows/*.yml
-  shellcheck -x actions/*/scripts/*.sh
-  ```
+Releasing, in order:
+
+```bash
+git tag -f -a v1 -m "v1: <what changed>" && git push -f origin v1
+```
+
+- Move the tag only after the tap a change is riskiest for has tried it, by
+  pointing that one caller at `@main` for a single pull request.
+- Every change here runs in three repositories at once, so a tag is a release
+  decision rather than a push side effect.

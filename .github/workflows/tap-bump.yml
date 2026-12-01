@@ -58,13 +58,13 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Homebrew
-        uses: Brewforge/.github/actions/tap-setup@main
+        uses: Brewforge/.github/actions/tap-setup@v1
         with:
           git-credentials: "true"
           token: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
 
       - name: Bump
-        uses: Brewforge/.github/actions/bump@main
+        uses: Brewforge/.github/actions/bump@v1
         with:
           tap: ${{ inputs.tap }}
           assignee: ${{ inputs.assignee }}

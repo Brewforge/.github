@@ -74,7 +74,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Homebrew
-        uses: Brewforge/.github/actions/tap-setup@main
+        uses: Brewforge/.github/actions/tap-setup@v1
         with:
           bundler-gems: audit,style
 

@@ -29,6 +29,6 @@ jobs:
       GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
     steps:
       - name: Auto merge PRs
-        uses: Brewforge/.github/actions/automerge@main
+        uses: Brewforge/.github/actions/automerge@v1
         with:
           allowed-authors: ${{ inputs.allowed-authors }}
