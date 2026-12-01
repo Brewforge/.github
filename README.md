@@ -159,3 +159,24 @@ git tag -f -a v1 -m "v1: <what changed>" && git push -f origin v1
   pointing that one caller at `@main` for a single pull request.
 - Every change here runs in three repositories at once, so a tag is a release
   decision rather than a push side effect.
+
+`v1` is a moving major tag, so there is no version number to bump and Dependabot
+has nothing to do with it: it never sees a change. That is the trade this
+repository makes -- a fix lands in one place and reaches the taps together.
+
+### Pinning one tap to one release
+
+When a tap has to stop moving (a formula that a shared change would break, a
+migration in progress), move the mutable tag aside and cut an immutable one:
+
+```bash
+git tag -a v1.2.0 -m "v1.2.0: <what changed>" && git push origin v1.2.0
+git tag -f -a v1 -m "v1: <what changed>" && git push -f origin v1
+```
+
+Then point that caller at `@v1.2.0` instead of `@v1`. Dependabot's
+`github-actions` ecosystem updates `owner/repo/path@ref` references, so the pin
+becomes a normal dependency: it proposes `@v1.3.0` when that tag exists, the
+tap's own `validate` runs on it, and the bump is a reviewed pull request instead
+of a silent rollout. Note that Dependabot cannot read another repository's
+configuration -- it lives in each tap and only ever edits that tap's files.
