@@ -1,0 +1,20 @@
+name: tap-automerge
+description: >-
+  Merge the pull requests the bump bot opened, once their validation finished
+  and GitHub would accept the merge.
+
+inputs:
+  allowed-authors:
+    description: Space-separated logins whose pull requests may be merged.
+    required: false
+    default: Brewforge-Bot-0 ivaquero
+
+runs:
+  using: composite
+  steps:
+    - name: Auto merge PRs
+      shell: bash
+      env:
+        REPO: ${{ github.repository }}
+        ALLOWED_AUTHORS: ${{ inputs.allowed-authors }}
+      run: bash "${{ github.action_path }}/scripts/automerge.sh"

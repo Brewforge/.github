@@ -1,0 +1,239 @@
+name: tap-validate
+
+# Reusable: validate one tap's pull request. The caller owns the triggers, this
+# file owns the checks, so all three taps run the same ones.
+on:
+  workflow_call:
+    inputs:
+      tap:
+        description: Tap to validate, as brew sees it (`brewforge/chinese`).
+        required: true
+        type: string
+      strict:
+        description: >-
+          Audit changed entries with `--strict`. Set by a tap whose entries
+          already pass it; a tap that has not been held to strict stays that way
+          until someone decides otherwise.
+        required: false
+        type: boolean
+        default: false
+      offline-audit:
+        description: >-
+          Space- or comma-separated entries whose upstream is only reachable
+          from mainland China. GitHub-hosted runners are all outside it, so these
+          get the offline audit and the online half is done by hand. Keep the
+          list short and record the reason in the caller.
+        required: false
+        type: string
+        default: ""
+      install-and-test:
+        description: >-
+          Install every changed entry whose download metadata moved, and run
+          `brew test` for every such formula. Expensive, so it is opt-in per tap.
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TAP: ${{ inputs.tap }}
+      STRICT: ${{ inputs.strict }}
+      OFFLINE_AUDIT: ${{ inputs.offline-audit }}
+      INSTALL_AND_TEST: ${{ inputs.install-and-test }}
+      HOMEBREW_DEVELOPER: 1
+      HOMEBREW_GITHUB_ACTIONS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_INSTALL_FROM_API: 1
+      # The runner's own token: the online audit and `brew fetch` only need API
+      # access, and an unset bot secret would otherwise be exported as an empty
+      # token and be mistaken for one.
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Homebrew
+        uses: Brewforge/.github/actions/tap-setup@main
+        with:
+          bundler-gems: audit,style
+
+      # `setup-homebrew` already tapped this checkout and trusts it, which is
+      # what makes the tap-qualified names below resolve. A warning rather than a
+      # failure: the check only needs to be loud when the tap is a stale clone.
+      - name: Check the tap resolves to this checkout
+        run: |
+          set -euo pipefail
+          tap="$(brew --repository "$TAP")"
+          echo "$TAP -> $tap"
+          test -d "$tap/Formula" -o -d "$tap/Casks"
+          if [ "$(git -C "$tap" rev-parse HEAD 2>/dev/null)" != "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" ]; then
+            echo "::warning::$TAP is not at the checked-out commit"
+          fi
+
+      # The whole tap, not just the changed files: `brew audit` only sees
+      # collisions between a new entry and an existing one when it runs over all
+      # of them, and a tree-wide style pass is cheap at this size. These are the
+      # checks `brew test-bot --only-tap-syntax` runs, spelled out because
+      # test-bot silently no-ops when the tap it runs in is the symlink
+      # `setup-homebrew` creates (Tap.from_path does not resolve it).
+      - name: Tap syntax
+        run: |
+          set -euo pipefail
+          brew style "$TAP"
+          brew readall --aliases --os=all --arch=all "$TAP"
+          # `version` is excepted because a formula whose per-arch URLs
+          # interpolate `#{version}` makes the explicit `version` look redundant.
+          # Every other audit check applies; the online half runs over the
+          # changed entries below, where a stale URL actually matters.
+          brew audit --except=installed,version --tap="$TAP"
+
+      # Two lists come out of the diff against the base branch: every entry the
+      # PR touches (fetched, cheap, catches a dead upstream URL) and the subset
+      # whose download metadata changed (installed, expensive, pull the whole
+      # dependency tree in). A style-only edit must not reinstall a formula.
+      - name: Detect changed entries
+        id: changed
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          range="${base:+$base...HEAD}"
+          [ -n "$range" ] || range="origin/${GITHUB_BASE_REF:-main}...HEAD"
+          files=$(git diff --name-only --diff-filter=ACMR "$range" -- Casks Formula | sort -u)
+          echo "Changed files:"
+          printf '%s\n' "$files"
+          formulae=""
+          casks=""
+          install_formulae=""
+          install_casks=""
+          for file in $files; do
+            token=$(basename "$file" .rb)
+            case "$file" in
+              Formula/*) formulae="$formulae $token" ;;
+              Casks/*) casks="$casks $token" ;;
+            esac
+            # Added lines count too: a new entry always carries url/sha256/version.
+            metadata=$(git diff -U0 "$range" -- "$file" |
+              grep -cE '^[+-][^+-].*(url|sha256|version|tag|revision|branch)' || true)
+            if [ "$metadata" -gt 0 ]; then
+              case "$file" in
+                Formula/*) install_formulae="$install_formulae $token" ;;
+                Casks/*) install_casks="$install_casks $token" ;;
+              esac
+            fi
+          done
+          {
+            echo "formulae=${formulae# }"
+            echo "casks=${casks# }"
+            echo "install_formulae=${install_formulae# }"
+            echo "install_casks=${install_casks# }"
+          } >> "$GITHUB_OUTPUT"
+
+      # The online half of the audit, over the entries this PR touched. Split
+      # from the tap-wide pass so a mainland-only upstream cannot fail every
+      # unrelated pull request, and named per entry so the log says which one.
+      - name: Audit changed entries online
+        env:
+          FORMULAE: ${{ steps.changed.outputs.formulae }}
+          CASKS: ${{ steps.changed.outputs.casks }}
+        run: |
+          set -euo pipefail
+          cd "$(brew --repository "$TAP")"
+
+          audit() {
+            if [ "$STRICT" = "true" ]; then
+              brew audit --strict "$@"
+            else
+              brew audit "$@"
+            fi
+          }
+
+          mainland=" $(printf '%s' "$OFFLINE_AUDIT" | tr ',' ' ') "
+          online_casks=()
+          offline_casks=()
+          online_formulae=()
+          offline_formulae=()
+          for name in $CASKS; do
+            case "$mainland" in
+              *" $name "*) offline_casks+=("$name") ;;
+              *) online_casks+=("$name") ;;
+            esac
+          done
+          for name in $FORMULAE; do
+            case "$mainland" in
+              *" $name "*) offline_formulae+=("$name") ;;
+              *) online_formulae+=("$name") ;;
+            esac
+          done
+
+          # Tokens never contain whitespace; the splits are intended.
+          if [ "${#online_casks[@]}" -gt 0 ]; then
+            echo "Online audit (casks): ${online_casks[*]}"
+            audit --online --cask "${online_casks[@]}"
+          fi
+          if [ "${#online_formulae[@]}" -gt 0 ]; then
+            echo "Online audit (formulae): ${online_formulae[*]}"
+            audit --online --formula "${online_formulae[@]}"
+          fi
+          if [ "${#offline_casks[@]}" -gt 0 ]; then
+            echo "::notice::${offline_casks[*]} upstream is mainland-only: offline audit only"
+            audit --cask "${offline_casks[@]}"
+          fi
+          if [ "${#offline_formulae[@]}" -gt 0 ]; then
+            echo "::notice::${offline_formulae[*]} upstream is mainland-only: offline audit only"
+            audit --formula "${offline_formulae[@]}"
+          fi
+
+      # Blocking: proves the URL of every changed entry resolves and that its
+      # sha256 still matches the uploaded artifact, which is what bump PRs break.
+      # Only the runner's own architecture is verified (macos-latest = arm64).
+      - name: Verify downloads
+        env:
+          FORMULAE: ${{ steps.changed.outputs.formulae }}
+          CASKS: ${{ steps.changed.outputs.casks }}
+        run: |
+          set -euo pipefail
+          # Tokens never contain whitespace; the splits are intended.
+          # shellcheck disable=SC2086
+          for formula in $FORMULAE; do
+            brew fetch --formula --retry "$TAP/$formula"
+          done
+          # shellcheck disable=SC2086
+          for cask in $CASKS; do
+            brew fetch --cask --retry "$TAP/$cask"
+          done
+
+      # Opt-in, and the only check that closes the gap left by fetch/audit: a
+      # tarball whose root directory is named differently than `install` expects
+      # (or a renamed binary) passes both and only fails here. `brew test` runs
+      # the formula's own smoke test; casks have none.
+      - name: Install and test
+        if: inputs.install-and-test
+        env:
+          FORMULAE: ${{ steps.changed.outputs.install_formulae }}
+          CASKS: ${{ steps.changed.outputs.install_casks }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FORMULAE}${CASKS}" ]; then
+            echo "No changed entry altered its download metadata; nothing to install."
+            exit 0
+          fi
+          # Tokens never contain whitespace; the splits are intended.
+          # shellcheck disable=SC2086
+          for formula in $FORMULAE; do
+            brew install --formula "$TAP/$formula"
+            brew test "$TAP/$formula"
+          done
+          # shellcheck disable=SC2086
+          for cask in $CASKS; do
+            brew install --cask "$TAP/$cask"
+          done

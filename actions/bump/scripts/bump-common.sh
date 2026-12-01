@@ -1,0 +1,270 @@
+#!/bin/bash
+#
+# Shared body of the daily bump scripts.
+#
+# `bump-casks.sh` and `bump-formulae.sh` are thin entry points that only name the
+# kind of tap entry they handle. Everything else -- livecheck retries, failure
+# tracking through issues, the step summary, the exit code -- lives here, so the
+# two kinds cannot drift apart.
+#
+# Sourced, not executed: the caller owns `set -euo pipefail` and the environment
+# (`GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GH_TOKEN`, `brew` on PATH).
+
+BUMP_REPO="${BUMP_REPOSITORY:-${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY or BUMP_REPOSITORY}}"
+# homebrew-<name> is tapped as <owner>/<name>; the owner is lowercased because
+# the tap name is, while GITHUB_REPOSITORY keeps the organisation's own casing.
+BUMP_TAP="${BUMP_TAP:-$(printf '%s/%s' "$(printf '%s' "${BUMP_REPO%%/*}" | tr '[:upper:]' '[:lower:]')" "${BUMP_REPO#*/homebrew-}")}"
+BUMP_RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$BUMP_REPO/actions/runs/${GITHUB_RUN_ID:-0}"
+BUMP_SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+BUMP_LABEL="${BUMP_LABEL:-bump失败}"
+BUMP_LABEL_COLOR="FBCA04"
+BUMP_ASSIGNEE="${BUMP_ASSIGNEE:-Oscaner}"
+BUMP_OPTIONS=(--verbose)
+
+# Per-kind vocabulary, filled in by bump_configure.
+bump_kind=""
+bump_livecheck_args=()
+bump_edit_args=()
+
+bump_bumped=()
+bump_failed=()
+bump_failed_versions=()
+bump_failed_reasons=()
+bump_skipped=0
+bump_issues_file=""
+
+bump_configure() {
+  bump_kind="$1"
+  case "$bump_kind" in
+    cask)
+      bump_livecheck_args=(--cask)
+      bump_edit_args=(--cask)
+      ;;
+    formula)
+      bump_livecheck_args=(--formula)
+      # Not empty: `"${arr[@]}"` on an empty array is an unbound-variable error
+      # under `set -u` in the bash 3.2 that ships with macOS runners.
+      bump_edit_args=(--formula)
+      ;;
+    *)
+      echo "unknown kind: $bump_kind" >&2
+      return 1
+      ;;
+  esac
+}
+
+# The field livecheck reports this kind under (".cask" / ".formula").
+bump_field() {
+  jq -r --arg key "$bump_kind" "$1 | .[\$key]" <<<"$2"
+}
+
+bump_issue_for() {
+  local item="${1##*/}" number
+  # Exact title suffix: a substring search for `foo` also matches `foo-cn`.
+  awk -F'\t' -v item="$item" '$2 == item { print $1; exit }' "$bump_issues_file"
+}
+
+# A fence only opens a code block at the start of its own line, so the body is
+# assembled line by line instead of gluing `：``` inside the first sentence.
+bump_body_with_block() {
+  # The backticks are markdown fences, not command substitution.
+  # shellcheck disable=SC2016
+  printf '%s\n\n```\n%s\n```\n' "$1" "$2"
+}
+
+bump_report_failure() {
+  local item="$1" reason="$2" number
+  number=$(bump_issue_for "$item")
+  if [ -n "$number" ]; then
+    gh issue comment "$number" --repo "$BUMP_REPO" \
+      --body "$(bump_body_with_block "仍在失败（[运行日志]($BUMP_RUN_URL)）。" "$reason")" >/dev/null || true
+    echo "> Commented on issue #$number"
+  else
+    gh issue create --repo "$BUMP_REPO" --label "$BUMP_LABEL" --assignee "$BUMP_ASSIGNEE" \
+      --title "bump 失败：${item##*/}" \
+      --body "$(bump_body_with_block "自动创建：[运行日志]($BUMP_RUN_URL)
+自动关闭条件：该 ${bump_kind} 的 livecheck 恢复后能正常 bump（或本来就无需 bump）。" "$reason")" \
+      >/dev/null || echo "::warning::could not open issue for $item"
+  fi
+}
+
+# An issue records "this entry cannot be bumped", so once livecheck resolves
+# again the record is stale: either a bump went through, or upstream is already
+# the cask's version. Leaving those open would pin a one-off livecheck blip
+# (timeout, user agent fallback) to the issue list forever.
+bump_report_success() {
+  local item="$1" why="$2" number
+  number=$(bump_issue_for "$item")
+  [ -n "$number" ] || return 0
+  gh issue close "$number" --repo "$BUMP_REPO" --reason completed \
+    --comment "${why}（[运行日志]($BUMP_RUN_URL)），自动关闭。" >/dev/null || true
+  echo "> Closed issue #$number"
+}
+
+bump_prepare_issue_tracking() {
+  bump_issues_file=$(mktemp)
+  trap 'rm -f "$bump_issues_file"' EXIT
+
+  gh label create "$BUMP_LABEL" --repo "$BUMP_REPO" --color "$BUMP_LABEL_COLOR" \
+    --description "brew bump 失败，需人工处理" --force >/dev/null 2>&1 || true
+
+  # Abort instead of guessing: without the snapshot every failure would open a
+  # duplicate issue next to the one that already tracks it.
+  if ! gh issue list --repo "$BUMP_REPO" --state open --label "$BUMP_LABEL" --limit 1000 \
+    --json number,title \
+    --jq '.[] | "\(.number)\t\(.title | sub("^bump 失败： *"; ""))"' >"$bump_issues_file"; then
+    echo "::error::could not list open '$BUMP_LABEL' issues; aborting to avoid duplicate issues"
+    exit 1
+  fi
+}
+
+# `brew livecheck` spends one request per entry with a hard 15s cap and no
+# retries, so a runner-side network blip is indistinguishable from a broken
+# entry. Retry the failures before reporting anything: a transient timeout must
+# not open an issue or comment on an existing one.
+bump_retry_livecheck() {
+  local item_obj="$1" full_name result recovered
+  full_name=$(bump_field . "$item_obj")
+  for _ in 1 2; do
+    sleep 5
+    result=$(brew livecheck "${bump_livecheck_args[@]}" "$full_name" --json 2>/dev/null || true)
+    recovered=$(jq -c '.[0] // empty' <<<"$result" 2>/dev/null || true)
+    [ -n "$recovered" ] || continue
+    [ "$(jq -r '.status // "ok"' <<<"$recovered")" = "error" ] && continue
+    printf '%s\n' "$recovered"
+    return 0
+  done
+  return 1
+}
+
+# Sets the globals the loop branches on. Bash cannot return several values, and
+# a single `jq` call per field would be the only alternative.
+bump_read_fields() {
+  local obj="$1"
+  status=$(jq -r '.status // "ok"' <<<"$obj")
+  current=$(jq -r '.version.current' <<<"$obj")
+  latest=$(jq -r '.version.latest' <<<"$obj")
+  outdated=$(jq -r '.version.outdated' <<<"$obj")
+  newer=$(jq -r '.version.newer_than_upstream' <<<"$obj")
+}
+
+bump_process() {
+  local item_obj="$1" item retried message detail reason output
+
+  item=$(bump_field . "$item_obj")
+  bump_read_fields "$item_obj"
+
+  echo "---"
+
+  if [ "$status" = "error" ] && retried=$(bump_retry_livecheck "$item_obj"); then
+    echo -e "$item: \033[0;33mlivecheck failed once, recovered on retry\033[0m"
+    item_obj="$retried"
+    bump_read_fields "$item_obj"
+  fi
+
+  if [ "$status" = "skipped" ]; then
+    message=$(jq -r '.messages[0]' <<<"$item_obj")
+    echo -e "$item: \033[0;31m$message\033[0m"
+    bump_skipped=$((bump_skipped + 1))
+    # `skip` is a decision written into the entry itself, not a flake: it says it
+    # cannot be checked automatically, so a "cannot bump" issue is the expected
+    # state and would otherwise stay open forever.
+    bump_report_success "$item" "livecheck 已在条目中标记 skip（${message}），改为人工跟进"
+    return 0
+  fi
+
+  if [ "$outdated" = "false" ]; then
+    echo -e "$item: \033[0;32mUp-to-date\033[0m"
+    bump_report_success "$item" "livecheck 已恢复，上游 ${current} 与条目一致，无需 bump"
+    return 0
+  fi
+
+  if [ "$newer" = "true" ]; then
+    echo -e "$item: \033[0;33mNewer than upstream\033[0m"
+    return 0
+  fi
+
+  echo "> Bumping $item from $current to $latest..."
+
+  if [ "$latest" = "null" ]; then
+    echo "$item_obj"
+    cat "$(brew edit "${bump_edit_args[@]}" "$item" --print-path)"
+    echo -e "\033[0;31m> Error: version.latest is null\033[0m"
+    # Carry livecheck's own message (timeout, 404, ...) into the issue: the
+    # generic sentence alone tells the maintainer nothing actionable.
+    detail=$(jq -r '(.messages // []) | join("; ")' <<<"$item_obj")
+    reason="version.latest is null (livecheck returned nothing)"
+    [ -z "$detail" ] || reason="${reason}：${detail}"
+    bump_failed+=("$item")
+    bump_failed_versions+=("unknown")
+    bump_failed_reasons+=("${reason//|/\\|}")
+    bump_report_failure "$item" "$reason"
+    return 0
+  fi
+
+  echo "* Running brew bump-${bump_kind}-pr $item --version=$latest ${BUMP_OPTIONS[*]}..."
+
+  # Upstream flakiness (mirror 404, reset CDN connection, republished artifact)
+  # must not abort the whole run: record it, keep bumping the rest, fail at the
+  # end so the run stays visible.
+  if output=$(brew "bump-${bump_kind}-pr" "$item" --version="$latest" "${BUMP_OPTIONS[@]}" 2>&1); then
+    printf '%s\n' "$output"
+    echo "> Done for $item"
+    bump_bumped+=("$item")
+    bump_report_success "$item" "已能正常 bump 到 ${latest}"
+  else
+    printf '%s\n' "$output"
+    reason=$(printf '%s\n' "$output" | grep -E 'Download failed|curl: \(|SHA-256 mismatch|is not reachable|differs from|exception while auditing|##\[error\]' \
+      | tail -1 | cut -c1-200)
+    reason=${reason:-unknown error}
+    echo "::warning::bump failed for $item: $reason"
+    bump_failed+=("$item")
+    bump_failed_versions+=("$latest")
+    bump_failed_reasons+=("${reason//|/\\|}")
+    bump_report_failure "$item" "$reason"
+  fi
+}
+
+bump_write_summary() {
+  {
+    echo "## bump 结果（${bump_kind}）"
+    echo
+    echo "- 已 bump：${#bump_bumped[@]}"
+    echo "- 失败：${#bump_failed[@]}"
+    echo "- livecheck skipped：$bump_skipped"
+    echo
+    if [ "${#bump_failed[@]}" -gt 0 ]; then
+      echo "| 条目 | 目标版本 | 错误 |"
+      echo "| --- | --- | --- |"
+      for i in "${!bump_failed[@]}"; do
+        echo "| \`${bump_failed[$i]##*/}\` | ${bump_failed_versions[$i]} | ${bump_failed_reasons[$i]} |"
+      done
+      echo
+      echo "失败项均已登记到 [\`$BUMP_LABEL\`](https://github.com/$BUMP_REPO/labels/$(printf '%s' "$BUMP_LABEL" | jq -sRr @uri)) 标签的 issue；恢复后自动关闭。"
+    else
+      echo "本轮无失败。"
+    fi
+  } >>"$BUMP_SUMMARY"
+}
+
+# Entry point: `bump_main cask` / `bump_main formula`. Returns non-zero when at
+# least one entry failed, which is what should turn the job red.
+bump_main() {
+  local items
+
+  bump_configure "$1" || return 1
+  bump_prepare_issue_tracking
+
+  echo "> Running brew livecheck..."
+  items=$(brew livecheck --tap "$BUMP_TAP" --extract-plist --full-name --json || echo "[]")
+
+  while IFS= read -r item_obj; do
+    bump_process "$item_obj"
+  done < <(jq -c --arg key "$bump_kind" '.[] | select(.[$key] != null)' <<<"$items")
+
+  echo "---"
+  echo "bumped ${#bump_bumped[@]}, failed ${#bump_failed[@]}, skipped $bump_skipped"
+  bump_write_summary
+
+  [ "${#bump_failed[@]}" -eq 0 ]
+}

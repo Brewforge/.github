@@ -1,0 +1,12 @@
+version: 2
+
+# The taps' own dependabot configs no longer see these workflow files: the
+# actions they use live here now.
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

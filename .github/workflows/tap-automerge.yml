@@ -1,0 +1,34 @@
+name: tap-automerge
+
+# Reusable: merge the pull requests the bump bot opened. The caller owns the
+# triggers (validation completion, the daily cron, a manual dispatch).
+on:
+  workflow_call:
+    inputs:
+      allowed-authors:
+        description: Space-separated logins whose pull requests may be merged.
+        required: false
+        type: string
+        default: Brewforge-Bot-0 ivaquero
+    secrets:
+      HOMEBREW_GITHUB_API_TOKEN:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge-prs:
+    name: Auto merge PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The bot's token, so the merge is attributed to it; the job's own token
+      # is only a fallback for a caller that did not inherit the secret.
+      GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
+    steps:
+      - name: Auto merge PRs
+        uses: Brewforge/.github/actions/automerge@main
+        with:
+          allowed-authors: ${{ inputs.allowed-authors }}

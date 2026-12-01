@@ -1,0 +1,52 @@
+name: tap-setup
+description: >-
+  Homebrew, trusted for the tap already checked out in the workspace, plus the
+  optional pieces every Brewforge tap workflow needs (bundler gems for
+  style/audit, git credentials for the bot).
+
+inputs:
+  bundler-gems:
+    description: >-
+      Group list for `brew install-bundler-gems` (e.g. `audit,style`). Empty
+      skips the install.
+    required: false
+    default: ""
+  git-credentials:
+    description: >-
+      Store credentials for the bot so `brew bump-*-pr` can push branches and
+      open pull requests. Needs `token`.
+    required: false
+    default: "false"
+  token:
+    description: Token the bot's credentials are built from.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Taps the checked-out repository by name and trusts it, which is what makes
+    # the tap-qualified entry names in the callers resolve. Deliberately no
+    # `brew tap` of our own afterwards: re-tapping breaks the action's cleanup.
+    - name: Set up Homebrew
+      uses: Homebrew/actions/setup-homebrew@main
+      with:
+        core: false
+        cask: false
+
+    - name: Install bundler gems
+      if: inputs.bundler-gems != ''
+      shell: bash
+      run: brew install-bundler-gems --groups "${{ inputs.bundler-gems }}"
+
+    - name: Git credentials for the bot
+      if: inputs.git-credentials == 'true'
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+      run: |
+        git config --global user.name "Brewforge-Bot"
+        git config --global user.email "brewforge-bot@aliyun.com"
+        git config --global credential.helper store
+        printf "https://x-access-token:%s@github.com\n" "$TOKEN" > "$HOME/.git-credentials"
+        chmod 0600 "$HOME/.git-credentials"

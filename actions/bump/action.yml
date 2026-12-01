@@ -1,0 +1,42 @@
+name: tap-bump
+description: >-
+  Bump every outdated cask and formula of the tap in the workspace, tracking
+  each entry that cannot be bumped as an issue.
+
+inputs:
+  tap:
+    description: Tap to bump, as brew sees it (`brewforge/chinese`).
+    required: true
+  assignee:
+    description: Who newly opened failure issues are assigned to.
+    required: false
+    default: Oscaner
+  label:
+    description: Label marking the tracking issues.
+    required: false
+    default: bump失败
+
+runs:
+  using: composite
+  steps:
+    # The checkout is the source of truth: `brew bump-*-pr` works in the tap
+    # repository, which setup-homebrew has tapped but not populated.
+    - name: Run the bump scripts
+      shell: bash
+      env:
+        BUMP_TAP: ${{ inputs.tap }}
+        BUMP_ASSIGNEE: ${{ inputs.assignee }}
+        BUMP_LABEL: ${{ inputs.label }}
+        BUMP_REPOSITORY: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        tap_repo="$(brew --repository "$BUMP_TAP")"
+        rsync -lrv --exclude=.git "$GITHUB_WORKSPACE/" "$tap_repo/"
+        cd "$tap_repo"
+
+        # Both kinds always run: a failing cask must not hide the formulae, so
+        # the exit codes are collected and the step fails once both are done.
+        status=0
+        bash "${{ github.action_path }}/scripts/bump-casks.sh" || status=1
+        bash "${{ github.action_path }}/scripts/bump-formulae.sh" || status=1
+        exit "$status"
