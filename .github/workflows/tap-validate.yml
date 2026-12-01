@@ -26,6 +26,16 @@ on:
         required: false
         type: string
         default: ""
+      style-whole-tap:
+        description: >-
+          Style the whole tap. On for a tap whose tree is clean; a tap that still
+          carries style offenses from before this workflow existed sets it false,
+          and styles only the entries a pull request touches, until a cleanup
+          pass makes the whole tree pass. `brew readall` and the tap-wide audit
+          run either way.
+        required: false
+        type: boolean
+        default: true
       install-and-test:
         description: >-
           Install every changed entry whose download metadata moved, and run
@@ -44,6 +54,7 @@ jobs:
     env:
       TAP: ${{ inputs.tap }}
       STRICT: ${{ inputs.strict }}
+      STYLE_WHOLE_TAP: ${{ inputs.style-whole-tap }}
       OFFLINE_AUDIT: ${{ inputs.offline-audit }}
       INSTALL_AND_TEST: ${{ inputs.install-and-test }}
       HOMEBREW_DEVELOPER: 1
@@ -79,23 +90,6 @@ jobs:
           if [ "$(git -C "$tap" rev-parse HEAD 2>/dev/null)" != "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" ]; then
             echo "::warning::$TAP is not at the checked-out commit"
           fi
-
-      # The whole tap, not just the changed files: `brew audit` only sees
-      # collisions between a new entry and an existing one when it runs over all
-      # of them, and a tree-wide style pass is cheap at this size. These are the
-      # checks `brew test-bot --only-tap-syntax` runs, spelled out because
-      # test-bot silently no-ops when the tap it runs in is the symlink
-      # `setup-homebrew` creates (Tap.from_path does not resolve it).
-      - name: Tap syntax
-        run: |
-          set -euo pipefail
-          brew style "$TAP"
-          brew readall --aliases --os=all --arch=all "$TAP"
-          # `version` is excepted because a formula whose per-arch URLs
-          # interpolate `#{version}` makes the explicit `version` look redundant.
-          # Every other audit check applies; the online half runs over the
-          # changed entries below, where a stale URL actually matters.
-          brew audit --except=installed,version --tap="$TAP"
 
       # Two lists come out of the diff against the base branch: every entry the
       # PR touches (fetched, cheap, catches a dead upstream URL) and the subset
@@ -137,6 +131,39 @@ jobs:
             echo "install_formulae=${install_formulae# }"
             echo "install_casks=${install_casks# }"
           } >> "$GITHUB_OUTPUT"
+
+      # The whole tap, not just the changed files: `brew audit` only sees
+      # collisions between a new entry and an existing one when it runs over all
+      # of them. These are the checks `brew test-bot --only-tap-syntax` runs,
+      # spelled out because test-bot silently no-ops when the tap it runs in is
+      # the symlink `setup-homebrew` creates (Tap.from_path does not resolve it).
+      - name: Tap syntax
+        run: |
+          set -euo pipefail
+          brew readall --aliases --os=all --arch=all "$TAP"
+          # `version` is excepted because a formula whose per-arch URLs
+          # interpolate `#{version}` makes the explicit `version` look redundant.
+          # Every other audit check applies; the online half runs over the
+          # changed entries below, where a stale URL actually matters.
+          brew audit --except=installed,version --tap="$TAP"
+
+
+      - name: Style
+        env:
+          FORMULAE: ${{ steps.changed.outputs.formulae }}
+          CASKS: ${{ steps.changed.outputs.casks }}
+        run: |
+          set -euo pipefail
+          if [ "$STYLE_WHOLE_TAP" = "true" ]; then
+            brew style "$TAP"
+            exit 0
+          fi
+          cd "$(brew --repository "$TAP")"
+          # Tokens never contain whitespace; the splits are intended.
+          # shellcheck disable=SC2086
+          if [ -n "$CASKS" ]; then brew style --cask $CASKS; fi
+          # shellcheck disable=SC2086
+          if [ -n "$FORMULAE" ]; then brew style --formula $FORMULAE; fi
 
       # The online half of the audit, over the entries this PR touched. Split
       # from the tap-wide pass so a mainland-only upstream cannot fail every

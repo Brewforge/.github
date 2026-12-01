@@ -49,8 +49,9 @@ jobs:
     secrets: inherit
 ```
 
-`tap-validate` runs, in order: tap-wide `brew style` / `brew readall` / offline
-`brew audit`; the online audit over the entries the pull request touched;
+`tap-validate` runs, in order: tap-wide `brew readall` / offline `brew audit`;
+`brew style` over the whole tap (or only the touched entries, see
+`style-whole-tap`); the online audit over the entries the pull request touched;
 `brew fetch` for every touched entry; optionally install + `brew test`.
 
 | Input | Default | Meaning |
@@ -58,6 +59,7 @@ jobs:
 | `tap` | — | Required. Tap name as brew sees it, `brewforge/chinese`. |
 | `strict` | `false` | Audit changed entries with `--strict`. |
 | `offline-audit` | `""` | Entries whose upstream is mainland-China-only; they get the offline audit because no hosted runner can reach them. |
+| `style-whole-tap` | `true` | `brew style` over the whole tap. A tap whose tree still carries offenses sets this false and styles only the touched entries, until a cleanup pass makes the tree pass. `readall` and the tap-wide audit run either way. |
 | `install-and-test` | `false` | Install every touched entry whose download metadata moved, plus `brew test` for formulae. |
 
 ## Caller: automerge
