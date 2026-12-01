@@ -3,6 +3,9 @@
 Reusable workflows and composite actions shared by the Brewforge taps:
 `homebrew-chinese`, `homebrew-more`, `homebrew-extras`.
 
+What the taps accept — and how a package request is decided — is
+[CASK-POLICY.md](CASK-POLICY.md). It applies to all three taps.
+
 The taps keep only a caller that names the triggers; everything that decides
 what a check does lives here, so fixing a bug in the bump scripts or the merge
 logic is one change instead of three.
