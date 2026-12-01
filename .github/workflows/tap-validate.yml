@@ -93,44 +93,15 @@ jobs:
 
       # Two lists come out of the diff against the base branch: every entry the
       # PR touches (fetched, cheap, catches a dead upstream URL) and the subset
-      # whose download metadata changed (installed, expensive, pull the whole
-      # dependency tree in). A style-only edit must not reinstall a formula.
+      # whose download metadata moved (installed, expensive, pulls the whole
+      # dependency tree in). A style-only edit must not reinstall a formula, and
+      # neither must a livecheck fix -- see actions/detect-changes.
       - name: Detect changed entries
         id: changed
-        run: |
-          set -euo pipefail
-          base="${{ github.event.pull_request.base.sha }}"
-          range="${base:+$base...HEAD}"
-          [ -n "$range" ] || range="origin/${GITHUB_BASE_REF:-main}...HEAD"
-          files=$(git diff --name-only --diff-filter=ACMR "$range" -- Casks Formula | sort -u)
-          echo "Changed files:"
-          printf '%s\n' "$files"
-          formulae=""
-          casks=""
-          install_formulae=""
-          install_casks=""
-          for file in $files; do
-            token=$(basename "$file" .rb)
-            case "$file" in
-              Formula/*) formulae="$formulae $token" ;;
-              Casks/*) casks="$casks $token" ;;
-            esac
-            # Added lines count too: a new entry always carries url/sha256/version.
-            metadata=$(git diff -U0 "$range" -- "$file" |
-              grep -cE '^[+-][^+-].*(url|sha256|version|tag|revision|branch)' || true)
-            if [ "$metadata" -gt 0 ]; then
-              case "$file" in
-                Formula/*) install_formulae="$install_formulae $token" ;;
-                Casks/*) install_casks="$install_casks $token" ;;
-              esac
-            fi
-          done
-          {
-            echo "formulae=${formulae# }"
-            echo "casks=${casks# }"
-            echo "install_formulae=${install_formulae# }"
-            echo "install_casks=${install_casks# }"
-          } >> "$GITHUB_OUTPUT"
+        uses: Brewforge/.github/actions/detect-changes@v1
+        with:
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          base-ref: ${{ github.base_ref || 'main' }}
 
       # The whole tap, not just the changed files: `brew audit` only sees
       # collisions between a new entry and an existing one when it runs over all
