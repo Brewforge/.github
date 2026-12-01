@@ -1,0 +1,41 @@
+name: detect-changes
+description: >-
+  Which tap entries a pull request touched, and the subset whose download
+  metadata moved.
+
+inputs:
+  base-sha:
+    description: >-
+      Commit the pull request is based on (`github.event.pull_request.base.sha`).
+      Empty on a manual run, where `base-ref` is diffed instead.
+    required: false
+    default: ""
+  base-ref:
+    description: Branch to diff against when no base sha is given.
+    required: false
+    default: main
+
+outputs:
+  formulae:
+    description: Space-separated formulae the pull request touched.
+    value: ${{ steps.detect.outputs.formulae }}
+  casks:
+    description: Space-separated casks the pull request touched.
+    value: ${{ steps.detect.outputs.casks }}
+  install_formulae:
+    description: Touched formulae whose download metadata moved.
+    value: ${{ steps.detect.outputs.install_formulae }}
+  install_casks:
+    description: Touched casks whose download metadata moved.
+    value: ${{ steps.detect.outputs.install_casks }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect changed entries
+      id: detect
+      shell: bash
+      env:
+        BASE_SHA: ${{ inputs.base-sha }}
+        BASE_REF: ${{ inputs.base-ref }}
+      run: bash "${{ github.action_path }}/scripts/detect-changes.sh"

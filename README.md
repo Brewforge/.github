@@ -11,7 +11,7 @@ logic is one change instead of three.
 
 | Reusable workflow | Job check name | Composite action behind it |
 | --- | --- | --- |
-| `.github/workflows/tap-validate.yml` | `validate / Validate` | `actions/tap-setup` |
+| `.github/workflows/tap-validate.yml` | `validate / Validate` | `actions/tap-setup`, `actions/detect-changes` |
 | `.github/workflows/tap-automerge.yml` | `automerge / Auto merge PRs` | `actions/automerge` |
 | `.github/workflows/tap-bump.yml` | `schedule / Bump` | `actions/tap-setup`, `actions/bump` |
 
@@ -49,7 +49,8 @@ jobs:
     secrets: inherit
 ```
 
-`tap-validate` runs, in order: tap-wide `brew readall` / offline `brew audit`;
+`tap-validate` runs, in order: `actions/detect-changes` over the diff;
+tap-wide `brew readall` / offline `brew audit`;
 `brew style` over the whole tap (or only the touched entries, see
 `style-whole-tap`); the online audit over the entries the pull request touched;
 `brew fetch` for every touched entry; optionally install + `brew test`.
