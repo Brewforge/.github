@@ -217,6 +217,11 @@ bump_process() {
     reason=$(printf '%s\n' "$output" | grep -E 'Download failed|curl: \(|SHA-256 mismatch|is not reachable|differs from|exception while auditing|##\[error\]' \
       | tail -1 | cut -c1-200)
     reason=${reason:-unknown error}
+    # Homebrew reports some failures as a workflow command (`::error::...`) with
+    # the newlines url-encoded; neither belongs in a one-line issue body or a
+    # summary table cell.
+    reason=$(printf '%s' "$reason" |
+      sed -e 's/^::error:://' -e 's/^##\[error\]//' -e 's/%0A/; /g')
     echo "::warning::bump failed for $item: $reason"
     bump_failed+=("$item")
     bump_failed_versions+=("$latest")
