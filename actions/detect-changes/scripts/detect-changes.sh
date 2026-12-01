@@ -33,9 +33,11 @@ changed_lines() {
 # block dropped. The block ends at the `end` sharing its indentation, which is
 # what keeps the nested `strategy ... do` blocks inside it from closing it early.
 outside_livecheck() {
-  awk -v want="$2" '
+  # The line numbers arrive space-separated: `-v` does not survive a value that
+  # contains newlines (awk reads them as escapes and refuses).
+  awk -v want="$(printf '%s\n' "$2" | tr '\n' ' ')" '
     BEGIN {
-      n = split(want, list, "\n")
+      n = split(want, list, " ")
       for (i = 1; i <= n; i++) if (list[i] != "") keep[list[i]] = 1
     }
     /^[[:space:]]*livecheck do([[:space:]]|$)/ {
