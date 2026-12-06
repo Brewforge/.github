@@ -149,7 +149,7 @@ bump_read_fields() {
 }
 
 bump_process() {
-  local item_obj="$1" item retried message detail reason output
+  local item_obj="$1" item retried message detail reason reason_short output
 
   item=$(bump_field . "$item_obj")
   bump_read_fields "$item_obj"
@@ -214,18 +214,27 @@ bump_process() {
     bump_report_success "$item" "已能正常 bump 到 ${latest}"
   else
     printf '%s\n' "$output"
-    reason=$(printf '%s\n' "$output" | grep -E 'Download failed|curl: \(|SHA-256 mismatch|is not reachable|differs from|exception while auditing|##\[error\]' \
-      | tail -1 | cut -c1-200)
+    # Upstream failures arrive as a workflow command (`::error::...`) with the
+    # newlines url-encoded, and the reason that matters is often the line *after*
+    # the one naming the file (a 404 or a checksum mismatch). Keep a few lines for
+    # the issue -- the thing a maintainer reads -- and reduce to one short line
+    # only for the summary table cell, where a long reason breaks the markdown.
+    reason=$(printf '%s\n' "$output" |
+      grep -E 'Download failed|curl: \(|SHA-256 mismatch|is not reachable|differs from|exception while auditing|##\[error\]|::error::' |
+      tail -n 5 |
+      sed -e 's/^::error:://' -e 's/^##\[error\]//' -e 's/%0A/\n/g' -e 's/[[:space:]]*$//')
     reason=${reason:-unknown error}
-    # Homebrew reports some failures as a workflow command (`::error::...`) with
-    # the newlines url-encoded; neither belongs in a one-line issue body or a
-    # summary table cell.
-    reason=$(printf '%s' "$reason" |
-      sed -e 's/^::error:://' -e 's/^##\[error\]//' -e 's/%0A/; /g')
-    echo "::warning::bump failed for $item: $reason"
+    reason=$(printf '%s' "$reason" | head -c 1500)
+    # The table cell has to stay one line, so mark a cut instead of ending it
+    # mid-word: a silently truncated reason reads like a broken sentence.
+    reason_short=$(printf '%s\n' "$reason" | head -1)
+    if [ "${#reason_short}" -gt 200 ]; then
+      reason_short="$(printf '%s' "$reason_short" | cut -c1-199)…"
+    fi
+    echo "::warning::bump failed for $item: $reason_short"
     bump_failed+=("$item")
     bump_failed_versions+=("$latest")
-    bump_failed_reasons+=("${reason//|/\\|}")
+    bump_failed_reasons+=("${reason_short//|/\\|}")
     bump_report_failure "$item" "$reason"
   fi
 }
