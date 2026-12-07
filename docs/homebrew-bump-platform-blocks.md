@@ -29,12 +29,15 @@ Homebrew 仓库原文、`docs.brew.sh`；每条结论后面标 `文件:行号` �
    `no_autobump! because:` 或 `livecheck do skip "…" end` 移出 autobump 名单
    （`tap.rb:1372-1402`、`docs.brew.sh/Autobump`）。注意 `no_autobump!` **只允许 official tap**
    （`formula.rb:5215-5222`，在 `brewforge/*` 里实测 `TapFormulaUnreadableError`），
-   所以第三方 tap 只能把「人工 bump 名单」放在自己的 CI 脚本里——本仓库的做法见 PR
-   `Brewforge/.github#8`（`manual-bump` 输入，未合并），caller 侧改动尚未提交。
-5. **对 `openresearch-cli` 的判断**：现状（4 组块内 url + `manual-bump`）是唯一零风险选项；
-   想恢复自动 bump，只有两条路——(a) 我们的脚本自己改这 4 组 url/sha，(b) 让 upstream 提供
-   平台无关的统一工件（core 的做法：单一源码 tarball + bottle）。让 formula 只保留一个平台的
-   url 会直接丢掉另外三个平台，不可接受。
+   所以第三方 tap 的官方出口只有 `livecheck do skip "…" end`，或自己的 CI 名单。本仓库先做过
+   一个 CI 名单（PR `Brewforge/.github#8` 的 `manual-bump`），**已否决并关闭**：把人工条目静默
+   计数既不比 `skip` 干净，也没换来真正的信号。
+5. **官方对「这种 formula 该怎么写」的答案是：不要这么写。** Formula Cookbook「Handling
+   different system configurations」只把 **dependencies / resources / patches / conflicts /
+   deprecations / `keg_only`** 列为可嵌套进 `on_*` 的组件，`url`/`sha256` 不在其中；官方术语表也
+   把 formula 定义为「从上游源码构建」、cask 定义为「安装上游编译并签名的二进制」。所以按官方分类，
+   「按平台预编译的多工件」属于 **cask** 形态，而 cask 侧 `sha256 arm:, intel:` 与按平台 bump
+   （PR #24111）都是一等公民。想留在 formula 侧，只有「单一顶层 url（源码或统一工件）」一条路。
 
 ## 官方机制（`文件:行号`）
 
@@ -230,11 +233,35 @@ cask 侧：`bump_version_parser.rb`、`bump-cask-pr.rb`、`bump.rb`、`bump-cask
 PR 正文的动机也印证了症状同源：「Resolving versions by architecture alone can apply one platform's value
 to another, and lead automated bumps to fail by trying to fetch nonexistent artifacts.」
 
+## 官方对写法的建议（原文）
+
+Formula Cookbook，「Handling different system configurations」：
+
+> Often, formulae need different **dependencies, resources, patches, conflicts, deprecations or
+> `keg_only` statuses** on different OSes and architectures. In these cases, the components can be
+> nested inside `on_macos`, `on_linux`, `on_arm` or `on_intel` blocks.
+
+——`url` / `sha256` **不在这个列表里**，所以「把 url 写进 `on_*` 块」本身就不是官方推荐的写法，
+不是「官方支持但我们没用对」。
+
+官方术语表（Homebrew Terminology）对两种包定义的分界：
+
+> formula: "Homebrew package definition that **builds from upstream sources**"
+> cask: "Homebrew package definition that **installs pre-compiled binaries built and signed by upstream**"
+
+按平台预编译、每平台一个工件 → 术语表里属于 **cask**。cask 侧的对等能力齐全：`sha256 arm:, intel:`
+（`cask/dsl.rb:521`）、`--version-arm/--version-intel`（`dev-cmd/bump-cask-pr.rb:46-52`）、按平台解析版本
+（PR #24111，2026-09-29 合并）。也就是说同一件事在 cask 里是一等公民、在 formula 里不支持。
+
+留在 formula 侧的官方形态只有一个：**单一顶层 `url` + 单一 `sha256`**（源码 tarball，或上游发布的
+统一工件），平台差异用 `depends_on` / `patch` / `resource` 表达 —— core 的 8762 个 formula 全是这个形状。
+
 ## 我们的可选方案（含风险与代价）
 
 | 方案 | 做法 | 代价 | 风险 |
 | --- | --- | --- | --- |
-| **A. 块内 4 组 url + `manual-bump`**（PR `Brewforge/.github#8`，未合并） | `homebrew-more/.github/workflows/schedule.yml:25` 传 `manual-bump: openresearch-cli`；脚本在 livecheck 之后、调用 `brew bump-formula-pr` 之前短路（`actions/bump/scripts/bump-common.sh:68-75`、`:203-211`） | 每次发版人工作业 | 无人跟进时静默落后；名单与 formula 结构可能失同步（需要 review 检查） |
+| **A. 块内 4 组 url + CI 侧人工名单** | 在 tap 的 caller 里点名该条目，livecheck 之后短路 | 每次发版人工作业 | **已否决**（PR `Brewforge/.github#8` 关闭）：静默计数不产生信号，反而不如 `livecheck do skip` 干净 |
+| **A′. 块内 4 组 url + `livecheck do skip "…" end`** | 条目自己声明「无法自动检查」，官方 Autobump 文档承认的排除方式之一 | 不再有任何新版本信号 | 只在「人一定会跟」的条目上可接受 |
 | **B. 脚本自己改 4 组 url/sha** | 对 `openresearch-cli` 单独一条 updater：读 `version` → 拼 4 个 GitHub release 资源 → 校验 sha → 原地改块内 `url`/`sha256` → 与现有 PR 流程同路 | 新增一条只服务 1 个 formula 的代码路径；要处理 upstream 命名变化 | 正则/Ripper 改写易伤到别的块；漏改一组会产出「一半新一半旧」的 PR（比现在更危险）；仍需 CI 下载 4 个工件 |
 | **C. 只保留一个平台的 url** | 删掉 `on_*`，`url`/`sha256` 回到顶层，bump 立刻可用 | 丢失其它 3 个平台 | 不可接受（产品面缩水） |
 | **D. 让 upstream 提供平台无关的统一工件**（core 的做法） | 上游发单一 tarball，或改为源码构建 | 依赖 upstream 或自建构建 | 最"正"，周期最长；core 的 8762 个 formula 全走这条路 |
