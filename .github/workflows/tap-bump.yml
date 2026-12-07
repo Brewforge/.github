@@ -19,6 +19,17 @@ on:
         required: false
         type: string
         default: bump失败
+      manual-bump:
+        description: >-
+          Space- or comma-separated entries bumped by hand. `brew bump-*-pr`
+          cannot rewrite a stanza it cannot see -- a formula whose urls live in
+          `on_macos` / `on_linux` blocks fails with `Could not find 'url'
+          stanza!` -- and even one that could would leave the other platforms
+          behind. Those entries still get livechecked, so a new version stays
+          visible, but no pull request is opened and no failure issue is filed.
+        required: false
+        type: string
+        default: ""
     secrets:
       HOMEBREW_GITHUB_API_TOKEN:
         required: false
@@ -38,6 +49,7 @@ jobs:
       # `brew bump-*-pr` pushes branches with this token; `gh` files the tracking
       # issues with it, so both act as the bot rather than as github-actions.
       HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+      BUMP_MANUAL: ${{ inputs.manual-bump }}
       GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
       HOMEBREW_DEVELOPER: 1
       HOMEBREW_GITHUB_ACTIONS: 1

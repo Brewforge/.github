@@ -66,6 +66,13 @@ tap-wide `brew readall` / offline `brew audit`;
 | `style-whole-tap` | `true` | `brew style` over the whole tap. A tap whose tree still carries offenses sets this false and styles only the touched entries, until a cleanup pass makes the tree pass. `readall` and the tap-wide audit run either way. |
 | `install-and-test` | `false` | Install every touched entry whose download metadata moved, plus `brew test` for formulae. |
 
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `tap` | — | Required. Tap name as brew sees it, `brewforge/chinese`. |
+| `assignee` | `Oscaner` | Who newly opened failure issues are assigned to. |
+| `label` | `bump失败` | Label marking the tracking issues. |
+| `manual-bump` | `""` | Entries bumped by hand. `brew bump-*-pr` can only rewrite a stanza it finds by name, so a formula whose urls live in `on_macos` / `on_linux` blocks fails with `Could not find 'url' stanza!` — and one that could rewrite them would still leave the other platforms behind. These entries are livechecked as usual, so a new version stays visible, but no pull request is opened and no failure issue is filed. |
+
 ## Caller: automerge
 
 ```yaml

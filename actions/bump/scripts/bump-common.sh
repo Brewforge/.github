@@ -20,6 +20,10 @@ BUMP_LABEL="${BUMP_LABEL:-bump失败}"
 BUMP_LABEL_COLOR="FBCA04"
 BUMP_ASSIGNEE="${BUMP_ASSIGNEE:-Oscaner}"
 BUMP_OPTIONS=(--verbose)
+# Entries this tap bumps by hand: `brew bump-*-pr` rewrites a stanza by name, and
+# a url nested in an `on_*` block is not one it can find, so attempting it only
+# produces a failure that no rerun can clear.
+BUMP_MANUAL="${BUMP_MANUAL:-}"
 
 # Per-kind vocabulary, filled in by bump_configure.
 bump_kind=""
@@ -27,6 +31,7 @@ bump_livecheck_args=()
 bump_edit_args=()
 
 bump_bumped=()
+bump_manual=0
 bump_failed=()
 bump_failed_versions=()
 bump_failed_reasons=()
@@ -56,6 +61,17 @@ bump_configure() {
 # The field livecheck reports this kind under (".cask" / ".formula").
 bump_field() {
   jq -r --arg key "$bump_kind" "$1 | .[\$key]" <<<"$2"
+}
+
+# Entries are named the way `brew livecheck` reports them (`brewforge/more/orx`),
+# while the list names the entry, so compare the last path component.
+bump_is_manual() {
+  local item="${1##*/}" entry
+  [ -n "$BUMP_MANUAL" ] || return 1
+  for entry in ${BUMP_MANUAL//,/ }; do
+    [ "$entry" = "$item" ] && return 0
+  done
+  return 1
 }
 
 bump_issue_for() {
@@ -184,6 +200,15 @@ bump_process() {
     return 0
   fi
 
+  if bump_is_manual "$item"; then
+    echo -e "$item: \033[0;33mManual bump to ${latest}\033[0m"
+    bump_manual=$((bump_manual + 1))
+    # The entry is outdated and stays that way until a human bumps it, so the
+    # tracking issue -- if one is open -- has nothing left to track.
+    bump_report_success "$item" "已标记为人工 bump（上游 ${latest}），不再自动提 PR"
+    return 0
+  fi
+
   echo "> Bumping $item from $current to $latest..."
 
   if [ "$latest" = "null" ]; then
@@ -246,6 +271,7 @@ bump_write_summary() {
     echo "- 已 bump：${#bump_bumped[@]}"
     echo "- 失败：${#bump_failed[@]}"
     echo "- livecheck skipped：$bump_skipped"
+    echo "- 人工 bump：$bump_manual"
     echo
     if [ "${#bump_failed[@]}" -gt 0 ]; then
       echo "| 条目 | 目标版本 | 错误 |"
@@ -277,7 +303,7 @@ bump_main() {
   done < <(jq -c --arg key "$bump_kind" '.[] | select(.[$key] != null)' <<<"$items")
 
   echo "---"
-  echo "bumped ${#bump_bumped[@]}, failed ${#bump_failed[@]}, skipped $bump_skipped"
+  echo "bumped ${#bump_bumped[@]}, failed ${#bump_failed[@]}, skipped $bump_skipped, manual $bump_manual"
   bump_write_summary
 
   [ "${#bump_failed[@]}" -eq 0 ]
