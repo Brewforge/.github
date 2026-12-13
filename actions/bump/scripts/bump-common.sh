@@ -58,6 +58,36 @@ bump_field() {
   jq -r --arg key "$bump_kind" "$1 | .[\$key]" <<<"$2"
 }
 
+# Between two entries the tap must be back at `origin/main`. `brew bump-*-pr`
+# edits the entry and only then runs `git checkout --no-track -b <branch>
+# origin/main`; if a pull request from an earlier entry (or from the previous
+# run, still in flight when this one started) was merged meanwhile, that file
+# differs in `origin/main` and the checkout refuses with "Your local changes to
+# the following files would be overwritten". The worktree is then left dirty and
+# every remaining entry fails the same way, so one duplicate turns into a run
+# full of failures.
+bump_sync_tap() {
+  local tap_path branch
+  tap_path=$(brew --repository "$BUMP_TAP") || return 0
+  git -C "$tap_path" fetch --prune --quiet origin || return 0
+  git -C "$tap_path" reset --hard --quiet origin/main || return 0
+  git -C "$tap_path" clean -fdq || true
+  # A branch left behind by an earlier attempt would make the next `checkout -b`
+  # fail on its own, before any merge is involved.
+  while read -r branch; do
+    [ -n "$branch" ] || continue
+    git -C "$tap_path" branch -D "$branch" >/dev/null 2>&1 || true
+  done < <(git -C "$tap_path" for-each-ref --format='%(refname:short)' 'refs/heads/bump-*')
+}
+
+# What the entry on disk installs right now. Cheaper than another livecheck, and
+# it answers the only question that matters after a sync: is there still
+# something to bump?
+bump_current_version() {
+  brew info --json=v2 "${bump_edit_args[@]}" "$1" 2>/dev/null |
+    jq -r 'if .casks then .casks[0].version else .formulae[0].versions.stable end' 2>/dev/null
+}
+
 bump_issue_for() {
   local item="${1##*/}" number
   # Exact title suffix: a substring search for `foo` also matches `foo-cn`.
@@ -181,6 +211,13 @@ bump_process() {
 
   if [ "$newer" = "true" ]; then
     echo -e "$item: \033[0;33mNewer than upstream\033[0m"
+    return 0
+  fi
+
+  bump_sync_tap
+  if [ "$(bump_current_version "$item")" = "$latest" ]; then
+    echo -e "$item: \033[0;32mAlready at ${latest}\033[0m"
+    bump_report_success "$item" "livecheck 已恢复，上游 ${latest} 与条目一致，无需 bump"
     return 0
   fi
 
