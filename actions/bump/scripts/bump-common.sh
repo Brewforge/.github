@@ -20,6 +20,12 @@ BUMP_LABEL="${BUMP_LABEL:-bump失败}"
 BUMP_LABEL_COLOR="FBCA04"
 BUMP_ASSIGNEE="${BUMP_ASSIGNEE:-Oscaner}"
 BUMP_OPTIONS=(--verbose)
+BUMP_MANUAL="${BUMP_MANUAL:-}"
+# A mirror that has not synced a release yet, or an edge node still serving the
+# previous object, answers 404 or resets the connection; both clear up on their
+# own, so one failed download is retried before it is recorded as a failure.
+BUMP_ATTEMPTS="${BUMP_ATTEMPTS:-3}"
+BUMP_RETRY_SLEEP="${BUMP_RETRY_SLEEP:-90}"
 
 # Per-kind vocabulary, filled in by bump_configure.
 bump_kind=""
@@ -86,6 +92,15 @@ bump_sync_tap() {
 bump_current_version() {
   brew info --json=v2 "${bump_edit_args[@]}" "$1" 2>/dev/null |
     jq -r 'if .casks then .casks[0].version else .formulae[0].versions.stable end' 2>/dev/null
+}
+
+# Failures that say "try again later" rather than "this entry is broken": a 404
+# from a mirror that has not synced yet, a reset TLS handshake or an HTTP/2
+# stream error from an edge node, a connection that timed out. Anything else --
+# a checksum mismatch, a missing stanza, `brew audit` rejecting the new version --
+# is a real defect and must be reported at once.
+bump_is_transient() {
+  grep -qE 'curl: \((22|28|35|56|92)\)|Download failed|HTTP/2 stream|Could not connect|Operation timed out|Connection timed out' <<<"$1"
 }
 
 bump_issue_for() {
@@ -243,8 +258,26 @@ bump_process() {
 
   # Upstream flakiness (mirror 404, reset CDN connection, republished artifact)
   # must not abort the whole run: record it, keep bumping the rest, fail at the
-  # end so the run stays visible.
-  if output=$(brew "bump-${bump_kind}-pr" "$item" --version="$latest" "${BUMP_OPTIONS[@]}" 2>&1); then
+  # end so the run stays visible. A failure that looks transient is retried
+  # first, after restoring the worktree the failed attempt left behind.
+  local attempt=1 bump_ok=0
+  while [ "$attempt" -le "$BUMP_ATTEMPTS" ]; do
+    if output=$(brew "bump-${bump_kind}-pr" "$item" --version="$latest" "${BUMP_OPTIONS[@]}" 2>&1); then
+      bump_ok=1
+      break
+    fi
+    if [ "$attempt" -lt "$BUMP_ATTEMPTS" ] && bump_is_transient "$output"; then
+      echo "> Attempt $attempt failed transiently, retrying in ${BUMP_RETRY_SLEEP}s..."
+      printf '%s\n' "$output" | tail -3
+      sleep "$BUMP_RETRY_SLEEP"
+      bump_sync_tap
+      attempt=$((attempt + 1))
+      continue
+    fi
+    break
+  done
+
+  if [ "$bump_ok" = "1" ]; then
     printf '%s\n' "$output"
     echo "> Done for $item"
     bump_bumped+=("$item")
@@ -259,7 +292,11 @@ bump_process() {
     reason=$(printf '%s\n' "$output" |
       grep -E 'Download failed|curl: \(|SHA-256 mismatch|is not reachable|differs from|exception while auditing|##\[error\]|::error::' |
       tail -n 5 |
-      sed -e 's/^::error:://' -e 's/^##\[error\]//' -e 's/%0A/\n/g' -e 's/[[:space:]]*$//')
+      sed -e 's/^::error:://' -e 's/^##\[error\]//' -e 's/%0A/\n/g' -e 's/[[:space:]]*$//' || true)
+    # `|| true` above matters: the pipeline exits non-zero when no known pattern
+    # matched, and an assignment takes that status, so under `set -e` an
+    # unfamiliar failure message would abort the whole run instead of being
+    # reported -- no issue, no summary, and the remaining entries never bumped.
     reason=${reason:-unknown error}
     reason=$(printf '%s' "$reason" | head -c 1500)
     # The table cell has to stay one line, so mark a cut instead of ending it
