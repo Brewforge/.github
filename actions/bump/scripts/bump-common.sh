@@ -103,6 +103,37 @@ bump_is_transient() {
   grep -qE 'curl: \((22|28|35|56|92)\)|Download failed|HTTP/2 stream|Could not connect|Operation timed out|Connection timed out' <<<"$1"
 }
 
+# A previous run may already have opened the pull request for this bump. Running
+# `brew bump-*-pr` again would push the same branch again and be rejected
+# ("! [rejected] ... (fetch first)"), which is neither a failure of the entry nor
+# worth a tracking issue. Match the branch name brew generates:
+# `bump-<token>-<version>` (with an optional `-arm-only`/`-intel-only` suffix).
+bump_existing_pr() {
+  local token="$1"
+  gh pr list --repo "$BUMP_REPO" --state open --limit 100 \
+    --json number,headRefName 2>/dev/null |
+    jq -r --arg p "bump-${token}" '.[] | select(.headRefName == $p or (.headRefName | startswith($p + "-"))) | .number' 2>/dev/null |
+    head -1 || true
+}
+
+# The pull request exists but its validation may never have run: a hosted runner
+# can be unavailable long enough for the job to be failed without executing a
+# single step. Rerun that kind of failure so the pull request can still merge;
+# a validation that actually ran (steps > 0) failed on its merits and is left
+# alone.
+bump_rerun_unstarted_validate() {
+  local pr="$1" branch run steps
+  branch=$(gh pr view "$pr" --repo "$BUMP_REPO" --json headRefName --jq '.headRefName' 2>/dev/null || true)
+  [ -n "$branch" ] || return 0
+  run=$(gh run list --repo "$BUMP_REPO" --branch "$branch" --workflow validate --limit 1 \
+    --json databaseId,conclusion --jq '.[0] | select(.conclusion == "failure") | .databaseId' 2>/dev/null || true)
+  [ -n "$run" ] || return 0
+  steps=$(gh api "repos/$BUMP_REPO/actions/runs/$run/jobs" --jq '.jobs[0].steps | length' 2>/dev/null || true)
+  [ "$steps" = "0" ] || return 0
+  echo "> Re-running validate for PR #$pr (run $run): it failed before any step ran"
+  gh run rerun "$run" --repo "$BUMP_REPO" >/dev/null 2>&1 || true
+}
+
 bump_issue_for() {
   local item="${1##*/}" number
   # Exact title suffix: a substring search for `foo` also matches `foo-cn`.
@@ -233,6 +264,15 @@ bump_process() {
   if [ "$(bump_current_version "$item")" = "$latest" ]; then
     echo -e "$item: \033[0;32mAlready at ${latest}\033[0m"
     bump_report_success "$item" "livecheck 已恢复，上游 ${latest} 与条目一致，无需 bump"
+    return 0
+  fi
+
+  local existing_pr
+  existing_pr=$(bump_existing_pr "${item##*/}")
+  if [ -n "$existing_pr" ]; then
+    echo -e "$item: \033[0;33mPR #${existing_pr} already open for ${latest}\033[0m"
+    bump_rerun_unstarted_validate "$existing_pr"
+    bump_report_success "$item" "已有一个待合并的 bump PR（#${existing_pr}），跳过重复提交"
     return 0
   fi
 
