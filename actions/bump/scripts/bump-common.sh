@@ -116,22 +116,37 @@ bump_existing_pr() {
     head -1 || true
 }
 
-# The pull request exists but its validation may never have run: a hosted runner
-# can be unavailable long enough for the job to be failed without executing a
-# single step. Rerun that kind of failure so the pull request can still merge;
-# a validation that actually ran (steps > 0) failed on its merits and is left
-# alone.
-bump_rerun_unstarted_validate() {
-  local pr="$1" branch run steps
+# Tell the caller what an already-open pull request needs.
+#
+# Returns 0 when there is nothing to do about it: its validation is still
+# running or passed, or it failed before a single step ran -- a hosted runner
+# can be unavailable long enough for the job to be failed without executing
+# anything, and that kind of failure is simply rerun here.
+#
+# Returns 1 when its validation actually ran and failed: that is a defect in the
+# pull request itself (a SHA-256 mismatch, an audit problem), and treating it as
+# "ok" would leave the entry stuck behind a red pull request with nothing in the
+# issue list to show for it.
+bump_existing_pr_state() {
+  local pr="$1" branch run steps outcome
   branch=$(gh pr view "$pr" --repo "$BUMP_REPO" --json headRefName --jq '.headRefName' 2>/dev/null || true)
   [ -n "$branch" ] || return 0
-  run=$(gh run list --repo "$BUMP_REPO" --branch "$branch" --workflow validate --limit 1 \
-    --json databaseId,conclusion --jq '.[0] | select(.conclusion == "failure") | .databaseId' 2>/dev/null || true)
+  outcome=$(gh run list --repo "$BUMP_REPO" --branch "$branch" --workflow validate --limit 1 \
+    --json databaseId,conclusion --jq '.[0] | "\(.databaseId) \(.conclusion // "pending")"' 2>/dev/null || true)
+  run=${outcome%% *}
   [ -n "$run" ] || return 0
+  case "${outcome##* }" in
+    failure) ;;
+    *) return 0 ;;
+  esac
   steps=$(gh api "repos/$BUMP_REPO/actions/runs/$run/jobs" --jq '.jobs[0].steps | length' 2>/dev/null || true)
-  [ "$steps" = "0" ] || return 0
-  echo "> Re-running validate for PR #$pr (run $run): it failed before any step ran"
-  gh run rerun "$run" --repo "$BUMP_REPO" >/dev/null 2>&1 || true
+  if [ "$steps" = "0" ]; then
+    echo "> Re-running validate for PR #$pr (run $run): it failed before any step ran"
+    gh run rerun "$run" --repo "$BUMP_REPO" >/dev/null 2>&1 || true
+    return 0
+  fi
+  echo "> validate for PR #$pr (run $run) failed after running; it needs a look"
+  return 1
 }
 
 bump_issue_for() {
@@ -271,8 +286,17 @@ bump_process() {
   existing_pr=$(bump_existing_pr "${item##*/}")
   if [ -n "$existing_pr" ]; then
     echo -e "$item: \033[0;33mPR #${existing_pr} already open for ${latest}\033[0m"
-    bump_rerun_unstarted_validate "$existing_pr"
-    bump_report_success "$item" "已有一个待合并的 bump PR（#${existing_pr}），跳过重复提交"
+    if bump_existing_pr_state "$existing_pr"; then
+      bump_report_success "$item" "已有一个待合并的 bump PR（#${existing_pr}），跳过重复提交"
+    else
+      # The pull request exists but its validation ran and failed: that is a
+      # real defect to surface, not a no-op. Report it so the issue list points
+      # at the red pull request.
+      bump_failed+=("$item")
+      bump_failed_versions+=("$latest")
+      bump_failed_reasons+=("validate 未通过，见 PR #${existing_pr}")
+      bump_report_failure "$item" "已有 PR #${existing_pr}（${latest}），但它的 validate 跑过后失败 —— 需要人工查看：https://github.com/${BUMP_REPO}/pull/${existing_pr}"
+    fi
     return 0
   fi
 
