@@ -17,6 +17,7 @@ logic is one change instead of three.
 | `.github/workflows/tap-validate.yml` | `validate / Validate` | `actions/tap-setup`, `actions/detect-changes` |
 | `.github/workflows/tap-automerge.yml` | `automerge / Auto merge PRs` | `actions/automerge` |
 | `.github/workflows/tap-bump.yml` | `schedule / Bump` | `actions/tap-setup`, `actions/bump` |
+| `.github/workflows/tap-rerun-unacquired.yml` | `rerun-unacquired / Re-run runs that never got a runner` | — |
 
 Two things to know about the reference:
 
@@ -125,6 +126,12 @@ jobs:
     secrets: inherit
 ```
 
+The job runs on `macos-26-intel`: GitHub's hosted macOS arm64 pool is the one
+capacity-constrained (a quarter of the nightly runs never got a runner in
+December 2026), and bump only downloads, hashes and pushes — nothing needs
+arm64. Intel is not immune, which is why the runner watchdog below watches this
+workflow too.
+
 Both kinds run every time — casks, then formulae — and each one no-ops on a tap
 that has no entries of that kind. One failing entry does not stop the rest: it
 is recorded, the run keeps going, and the job fails at the end with a summary
@@ -138,6 +145,46 @@ table.
 - an entry that cannot be bumped gets one open `bump失败` issue, assigned to
   `assignee`, closed automatically once livecheck resolves again (including the
   `skip` case, which is a decision, not a flake).
+
+## Caller: runner watchdog
+
+GitHub's hosted macOS arm64 capacity shortage fails a job after ~15 minutes
+without executing a single step (`The job was not acquired by Runner of type
+hosted even after multiple attempts`). Nothing inside the run can retry that:
+no step ever ran, and an event triggered by `GITHUB_TOKEN` does not create a new
+`workflow_run`. So the caller schedules a watchdog tick and the shared workflow
+decides what to re-run.
+
+```yaml
+name: rerun-unacquired
+
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    uses: Brewforge/.github/.github/workflows/tap-rerun-unacquired.yml@v1
+    with:
+      workflows: validate schedule
+```
+
+A run is re-run only when **every** unsuccessful job in it has zero steps,
+`runner_id: 0` and the scheduler's annotation; a job that actually executed
+steps failed on its own merits and is left alone. `max-attempts` (default 3,
+the original run counting as attempt 1) and `lookback-hours` (default 6) bound
+how much it can do. The cron is off the hour on purpose — GitHub's `schedule`
+docs say top-of-hour is the highest-load moment.
 
 ## Secrets
 

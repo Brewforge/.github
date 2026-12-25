@@ -1,0 +1,109 @@
+name: tap-rerun-unacquired
+
+# Reusable: re-run a run whose job was never handed to a hosted runner.
+#
+# GitHub's hosted macOS arm64 capacity shortage fails a job after ~15 minutes
+# without executing a single step; the check annotation is "The job was not
+# acquired by Runner of type hosted even after multiple attempts" and the
+# message comes from GitHub's scheduler, not from the runner
+# (actions/runner-images#15291). Because no step ran, nothing inside the run can
+# retry it: the re-run has to come from outside. It also cannot chain through
+# `workflow_run` -- events triggered by `GITHUB_TOKEN` do not create new
+# workflow runs -- so the caller schedules a watchdog tick and this workflow
+# decides what, if anything, to re-run.
+#
+# A run is re-run only when EVERY unsuccessful job in it has zero steps,
+# runner_id 0 and the scheduler's annotation; a job that actually executed steps
+# failed on its own merits and is left alone. `max-attempts` bounds how often a
+# run is retried (the original run is attempt 1).
+on:
+  workflow_call:
+    inputs:
+      workflows:
+        description: >-
+          Workflow names to watch, space- or comma-separated, as `gh run list
+          --workflow` accepts them (e.g. `validate schedule`).
+        required: true
+        type: string
+      max-attempts:
+        description: >-
+          Stop re-running a run once it has reached this many attempts (the
+          original run counts as attempt 1).
+        required: false
+        type: number
+        default: 3
+      lookback-hours:
+        description: >-
+          Only consider runs updated within this many hours, so a run that
+          would otherwise be re-run cannot be picked up forever.
+        required: false
+        type: number
+        default: 6
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    name: Re-run runs that never got a runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WORKFLOWS: ${{ inputs.workflows }}
+      MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+      LOOKBACK_HOURS: ${{ inputs.lookback-hours }}
+    steps:
+      - name: Re-run runs that never got a runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This exact sentence is the scheduler's marker; a manually cancelled
+          # job has zero steps too but carries no such annotation.
+          marker="The job was not acquired by Runner of type hosted even after multiple attempts"
+          cutoff=$(date -u -d "$LOOKBACK_HOURS hours ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "watching: $WORKFLOWS (attempts < $MAX_ATTEMPTS, updated since $cutoff)"
+
+          reran=0
+          for wf in ${WORKFLOWS//,/ }; do
+            # Cancelled is included at run level: a queue timeout leaves the
+            # failed job cancelled. A human cancel does not match below.
+            while IFS=$'\t' read -r run attempt; do
+              [ -n "$run" ] || continue
+              jobs=$(gh api "repos/$GH_REPO/actions/runs/$run/attempts/$attempt/jobs")
+              verdict=rerun
+              matched=0
+              while IFS= read -r job; do
+                matched=$((matched + 1))
+                name=$(jq -r '.name' <<<"$job")
+                steps=$(jq -r '.steps | length' <<<"$job")
+                runner=$(jq -r '.runner_id // 0' <<<"$job")
+                job_id=$(jq -r '.id' <<<"$job")
+                if [ "$steps" = 0 ] && [ "$runner" = 0 ]; then
+                  annotations=$(gh api "repos/$GH_REPO/check-runs/$job_id/annotations" --jq '.[].message' 2>/dev/null || true)
+                  if grep -qxF "$marker" <<<"$annotations"; then
+                    echo "  run $run job '$name': never acquired a runner"
+                    continue
+                  fi
+                fi
+                echo "  run $run job '$name': ran and failed (steps=$steps, runner_id=$runner) - left alone"
+                verdict=skip
+                break
+              done < <(jq -c '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")' <<<"$jobs")
+
+              if [ "$verdict" = rerun ] && [ "$matched" -gt 0 ]; then
+                echo "re-running run $run (attempt $attempt)"
+                if gh run rerun "$run"; then
+                  reran=$((reran + 1))
+                else
+                  echo "::warning::could not re-run run $run"
+                fi
+              fi
+            done < <(gh run list --workflow "$wf" --limit 50 \
+              --json databaseId,attempt,conclusion,status,updatedAt \
+              --jq ".[] | select(.status == \"completed\" and (.conclusion == \"failure\" or .conclusion == \"cancelled\") and .attempt < $MAX_ATTEMPTS and .updatedAt >= \"$cutoff\") | \"\(.databaseId)\t\(.attempt)\"")
+          done
+          echo "re-ran $reran run(s)"
