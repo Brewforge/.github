@@ -31,7 +31,13 @@ permissions:
 jobs:
   bump:
     name: Bump
-    runs-on: macos-latest
+    # macOS arm64 runners are the ones GitHub publishes as capacity-constrained
+    # ("jobs targeting macOS arm64 runners may experience longer queue times"):
+    # in December 2026 a quarter of the nightly runs never got one and were
+    # failed with no step executed. This job only downloads artifacts, hashes
+    # them and pushes branches -- nothing needs arm64 -- so it runs on the Intel
+    # pool instead (`macos-15-intel` is listed through August 2027).
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       TAP: ${{ inputs.tap }}
