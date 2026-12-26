@@ -7,10 +7,13 @@ name: tap-rerun-unacquired
 # acquired by Runner of type hosted even after multiple attempts" and the
 # message comes from GitHub's scheduler, not from the runner
 # (actions/runner-images#15291). Because no step ran, nothing inside the run can
-# retry it: the re-run has to come from outside. It also cannot chain through
-# `workflow_run` -- events triggered by `GITHUB_TOKEN` do not create new
-# workflow runs -- so the caller schedules a watchdog tick and this workflow
-# decides what, if anything, to re-run.
+# retry it: the re-run has to come from outside. It cannot chain through
+# `workflow_run` either -- events triggered by `GITHUB_TOKEN` do not create new
+# workflow runs -- so the caller does two things: a `workflow_run` trigger on
+# the watched workflows so the first failure is handled within a minute, and a
+# scheduled tick for later attempts. GitHub delays or drops `schedule` events
+# often enough (three ticks an hour came out as one every few hours) that
+# `lookback-hours` has to be generous.
 #
 # A run is re-run only when EVERY unsuccessful job in it has zero steps,
 # runner_id 0 and the scheduler's annotation; a job that actually executed steps
@@ -35,10 +38,11 @@ on:
       lookback-hours:
         description: >-
           Only consider runs updated within this many hours, so a run that
-          would otherwise be re-run cannot be picked up forever.
+          would otherwise be re-run cannot be picked up forever. Needs to cover
+          the gap between scheduled ticks, which is hours in practice.
         required: false
         type: number
-        default: 6
+        default: 12
 
 permissions:
   actions: write
