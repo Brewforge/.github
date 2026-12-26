@@ -63,7 +63,7 @@ tap-wide `brew readall` / offline `brew audit`;
 | --- | --- | --- |
 | `tap` | — | Required. Tap name as brew sees it, `brewforge/chinese`. |
 | `strict` | `false` | Audit changed entries with `--strict`. |
-| `offline-audit` | `""` | Entries whose upstream is mainland-China-only; they get the offline audit because no hosted runner can reach them. |
+| `offline-audit` | `""` | Entries whose upstream is not reachable from a hosted runner; they get the offline audit and their download check is skipped too (a fetch that cannot finish would only eat the job timeout). |
 | `style-whole-tap` | `true` | `brew style` over the whole tap. A tap whose tree still carries offenses sets this false and styles only the touched entries, until a cleanup pass makes the tree pass. `readall` and the tap-wide audit run either way. |
 | `install-and-test` | `false` | Install every touched entry whose download metadata moved, plus `brew test` for formulae. |
 
