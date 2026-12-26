@@ -19,10 +19,12 @@ on:
         default: false
       offline-audit:
         description: >-
-          Space- or comma-separated entries whose upstream is only reachable
-          from mainland China. GitHub-hosted runners are all outside it, so these
-          get the offline audit and the online half is done by hand. Keep the
-          list short and record the reason in the caller.
+          Space- or comma-separated entries whose upstream is not reachable from
+          a GitHub-hosted runner (mainland-only CDNs and the like). These get
+          the offline audit and their download check is skipped too, because a
+          fetch the runner cannot finish only burns the job timeout; the online
+          half is done by hand. Keep the list short and record the reason in the
+          caller.
         required: false
         type: string
         default: ""
@@ -198,16 +200,27 @@ jobs:
         env:
           FORMULAE: ${{ steps.changed.outputs.formulae }}
           CASKS: ${{ steps.changed.outputs.casks }}
+          OFFLINE_AUDIT: ${{ inputs.offline-audit }}
         run: |
           set -euo pipefail
+          # The same list the audit step splits: an entry a hosted runner cannot
+          # reach is not fetched here either -- lceda-pro's 332 MB download from a
+          # mainland CDN sat until the 30m job limit killed the whole validation.
+          mainland=" $(printf '%s' "$OFFLINE_AUDIT" | tr ',' ' ') "
           # Tokens never contain whitespace; the splits are intended.
           # shellcheck disable=SC2086
           for formula in $FORMULAE; do
-            brew fetch --formula --retry "$TAP/$formula"
+            case "$mainland" in
+              *" $formula "*) echo "::notice::$formula is in offline-audit: download not verified on a hosted runner" ;;
+              *) brew fetch --formula --retry "$TAP/$formula" ;;
+            esac
           done
           # shellcheck disable=SC2086
           for cask in $CASKS; do
-            brew fetch --cask --retry "$TAP/$cask"
+            case "$mainland" in
+              *" $cask "*) echo "::notice::$cask is in offline-audit: download not verified on a hosted runner" ;;
+              *) brew fetch --cask --retry "$TAP/$cask" ;;
+            esac
           done
 
       # Opt-in, and the only check that closes the gap left by fetch/audit: a
