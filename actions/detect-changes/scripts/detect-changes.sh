@@ -13,7 +13,18 @@
 
 set -euo pipefail
 
-base="${BASE_SHA:-origin/${BASE_REF:-main}}"
+# `pull_request.base.sha` is the base tip recorded with the event, and it goes
+# stale while a pull request sits: once main moves on, the three-dot diff from
+# it also carries every entry main changed since (a PR adding one cask showed
+# six casks in the changed list, and an unrelated outdated cask failed the
+# online audit). The fetched `origin/<base>` is current, and for the
+# `refs/pull/N/merge` commit the merge-base against it is the tip the merge was
+# built on, so the diff is the pull request's own change again.
+if git rev-parse --verify --quiet "refs/remotes/origin/${BASE_REF:-main}" >/dev/null; then
+  base="origin/${BASE_REF:-main}"
+else
+  base="${BASE_SHA:-origin/${BASE_REF:-main}}"
+fi
 range="${base}...HEAD"
 
 # Line numbers of one side of a unified diff: what the change added (new) or
