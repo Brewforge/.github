@@ -79,8 +79,10 @@ metadata_moved() {
   removed=$(outside_livecheck "$old_file" "$(changed_lines "$file" old)")
   rm -f "$old_file"
 
-  printf '%s\n%s\n' "$added" "$removed" |
-    grep -qE '(url|sha256|version|tag|revision|branch)'
+  # A here-string instead of a pipe into `grep -q`: with `pipefail`, grep
+  # exiting on its first match can send SIGPIPE to the writer and flip the
+  # pipeline to non-zero.
+  grep -qE '(url|sha256|version|tag|revision|branch)' <<<"$(printf '%s\n%s\n' "$added" "$removed")"
 }
 
 files=$(git diff --name-only --diff-filter=ACMR "$range" -- Casks Formula | sort -u)
