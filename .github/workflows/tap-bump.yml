@@ -1,6 +1,6 @@
 name: tap-bump
 
-# Reusable: the daily livecheck bump of one tap, with failures tracked as issues.
+# Reusable: the scheduled livecheck bump of one tap, with failures tracked as issues.
 # The caller owns the schedule.
 on:
   workflow_call:
