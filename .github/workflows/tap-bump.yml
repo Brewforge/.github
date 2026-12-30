@@ -19,6 +19,17 @@ on:
         required: false
         type: string
         default: bump失败
+      offline-audit:
+        description: >-
+          Same list as the validate caller's `offline-audit`: entries whose
+          upstream is unreachable from a hosted runner. `brew bump-*-pr` runs
+          `brew audit --online` before opening the pull request, and that audit
+          fails on such an entry (lceda.cn answered 403 to the homepage check),
+          so bump passes `--no-audit` for them; validation still audits the
+          pull request afterwards.
+        required: false
+        type: string
+        default: ""
     secrets:
       HOMEBREW_GITHUB_API_TOKEN:
         required: false
@@ -52,6 +63,7 @@ jobs:
       HOMEBREW_GITHUB_ACTIONS: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_FROM_API: 1
+      OFFLINE_AUDIT: ${{ inputs.offline-audit }}
       HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
     steps:
       - name: Require the bot token

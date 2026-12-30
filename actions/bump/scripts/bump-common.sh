@@ -20,6 +20,10 @@ BUMP_LABEL="${BUMP_LABEL:-bump失败}"
 BUMP_LABEL_COLOR="FBCA04"
 BUMP_ASSIGNEE="${BUMP_ASSIGNEE:-Oscaner}"
 BUMP_OPTIONS=(--verbose)
+# Entries whose upstream a hosted runner cannot reach. `brew bump-*-pr` runs
+# `brew audit --online` before it opens the pull request, and that audit fails
+# on them (a homepage behind a WAF answers 403 to the runner); skip it there.
+BUMP_OFFLINE="${OFFLINE_AUDIT:-}"
 BUMP_MANUAL="${BUMP_MANUAL:-}"
 # A mirror that has not synced a release yet, or an edge node still serving the
 # previous object, answers 404 or resets the connection; both clear up on their
@@ -146,6 +150,17 @@ bump_existing_pr_state() {
     return 0
   fi
   echo "> validate for PR #$pr (run $run) failed after running; it needs a look"
+  return 1
+}
+
+# Same membership test as the validate workflow's offline list: names are the
+# entry tokens, compared against the last path component of the full name.
+bump_is_offline() {
+  local item="${1##*/}" entry
+  [ -n "$BUMP_OFFLINE" ] || return 1
+  for entry in ${BUMP_OFFLINE//,/ }; do
+    [ "$entry" = "$item" ] && return 0
+  done
   return 1
 }
 
@@ -325,8 +340,13 @@ bump_process() {
   # end so the run stays visible. A failure that looks transient is retried
   # first, after restoring the worktree the failed attempt left behind.
   local attempt=1 bump_ok=0
+  local bump_args=(--version="$latest" "${BUMP_OPTIONS[@]}")
+  if bump_is_offline "$item"; then
+    echo "- $item is in offline-audit: skipping bump's own online audit"
+    bump_args+=(--no-audit)
+  fi
   while [ "$attempt" -le "$BUMP_ATTEMPTS" ]; do
-    if output=$(brew "bump-${bump_kind}-pr" "$item" --version="$latest" "${BUMP_OPTIONS[@]}" 2>&1); then
+    if output=$(brew "bump-${bump_kind}-pr" "$item" "${bump_args[@]}" 2>&1); then
       bump_ok=1
       break
     fi
