@@ -45,7 +45,9 @@ write_result() {
 }
 
 first_line() {
-  printf '%s\n' "$1" | sed -n '/./{p;q;}' | tr -d '\r'
+  local text
+  text=$(printf '%s\n' "$1" | tr -d '\r')
+  grep -m1 '[^[:space:]]' <<<"$text" || true
 }
 
 fail_publish() {
@@ -74,7 +76,9 @@ fi
 branch=$(output_value branch)
 pr_json=$(output_value pr)
 if [ -z "$branch" ] || [ -z "$pr_json" ]; then
-  fail_publish commit-pr-from "missing branch or pr in brew bump output"
+  write_result "$(jq -cn --arg entry "$entry" \
+    '{entry: $entry, ok: true, class: "already-open-pr"}')"
+  exit 0
 fi
 if ! title=$(jq -er '.title' <<<"$pr_json" 2>/dev/null) ||
   ! body=$(jq -er '.body' <<<"$pr_json" 2>/dev/null); then
@@ -89,7 +93,7 @@ else
 fi
 [ -z "$output" ] || printf '%s\n' "$output" >&2
 
-if output=$(GH_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-${GH_TOKEN:-}}" \
+if output=$(GH_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-}" \
   gh pr create --head "$branch" --base main --title "$title" --body "$body" 2>&1); then
   :
 else
