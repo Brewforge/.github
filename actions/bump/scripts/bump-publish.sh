@@ -86,8 +86,13 @@ if ! title=$(jq -er '.title' <<<"$pr_json" 2>/dev/null) ||
   exit 2
 fi
 
+# `bump-<entry>-<version>` is a bot-owned branch rebuilt from the same base on
+# every run, so a branch left behind by a run that pushed and then failed to
+# open the pull request has to be overwritten. The runner keeps no
+# remote-tracking ref for it, which would make `--force-with-lease` reject the
+# push for a missing expected value.
 rc=0
-output=$(git push origin "$branch" 2>&1) || rc=$?
+output=$(git push --force origin "$branch" 2>&1) || rc=$?
 if [ "$rc" -ne 0 ]; then
   [ -z "$output" ] || printf '%s\n' "$output" >&2
   fail_publish push "$output" "$rc"

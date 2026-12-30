@@ -108,20 +108,31 @@ discover_kind() {
   local kind="$1" names="$2"
   local json="${work_dir}/${kind}-livecheck.json"
   local -a name_args
-  local entry class detail
+  local entry class detail rc=0
 
   read -r -a name_args <<<"$names"
   case "$kind:$leg" in
     cask:macos)
-      brew livecheck --json --cask --extract-plist -- "${name_args[@]}" >"$json"
+      brew livecheck --json --cask --extract-plist -- "${name_args[@]}" >"$json" || rc=$?
       ;;
     cask:linux)
-      brew livecheck --json --cask -- "${name_args[@]}" >"$json"
+      brew livecheck --json --cask -- "${name_args[@]}" >"$json" || rc=$?
       ;;
     *)
-      brew livecheck --json --formula -- "${name_args[@]}" >"$json"
+      brew livecheck --json --formula -- "${name_args[@]}" >"$json" || rc=$?
       ;;
   esac
+
+  # Homebrew prints the whole JSON array before exiting non-zero whenever any
+  # entry's check raised (that entry carries `status: "error"`), so the array
+  # is what the leg classifies and only an unparseable result truncates it.
+  if ! jq -e 'type == "array"' "$json" >/dev/null 2>&1; then
+    echo "livecheck for ${kind} produced no JSON array (exit ${rc})" >&2
+    exit 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "livecheck for ${kind} exited ${rc}; classifying its JSON array" >&2
+  fi
 
   "$script_dir/classify-livecheck.sh" "$json" |
     while IFS=$'\t' read -r entry class detail; do
