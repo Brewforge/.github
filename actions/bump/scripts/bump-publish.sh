@@ -1,0 +1,103 @@
+#!/bin/bash
+#
+# Publish one proposal: run `brew bump --commit-pr-from`, push the branch the
+# command wrote, and open the pull request with the bot's token.
+#
+# Usage: bump-publish.sh <qualified> <cask|formula> <out-dir>
+#
+# Environment:
+#   BUMPS_JSON      merged proposal map `{entry: proposal}`
+#   GITHUB_OUTPUT   brew writes `branch` and `pr` here
+#   HOMEBREW_GITHUB_API_TOKEN  bot identity for opening the pull request
+
+set -euo pipefail
+
+qualified="${1:?usage: bump-publish.sh <qualified> <cask|formula> <out-dir>}"
+kind="${2:?usage: bump-publish.sh <qualified> <cask|formula> <out-dir>}"
+out_dir="${3:?usage: bump-publish.sh <qualified> <cask|formula> <out-dir>}"
+bumps_json="${BUMPS_JSON:?set BUMPS_JSON}"
+
+case "$kind" in
+  cask | formula) ;;
+  *)
+    echo "unknown kind: $kind" >&2
+    exit 2
+    ;;
+esac
+
+tap="${qualified%/*}"
+entry="${qualified##*/}"
+if [ -z "$tap" ] || [ -z "$entry" ] || [ "$tap" = "$qualified" ]; then
+  echo "qualified name must be <tap>/<entry>: $qualified" >&2
+  exit 2
+fi
+if [ ! -f "$bumps_json" ]; then
+  echo "bumps json not found: $bumps_json" >&2
+  exit 2
+fi
+
+github_output="${GITHUB_OUTPUT:-}"
+
+write_result() {
+  local json="$1"
+  mkdir -p "${out_dir}/publish"
+  printf '%s\n' "$json" >"${out_dir}/publish/${entry}.json"
+}
+
+first_line() {
+  printf '%s\n' "$1" | sed -n '/./{p;q;}' | tr -d '\r'
+}
+
+fail_publish() {
+  local step="$1" output="$2" first
+  first=$(first_line "$output")
+  first=${first:-unknown error}
+  write_result "$(jq -cn --arg entry "$entry" --arg reason "publish ${step}: ${first}" \
+    '{entry: $entry, ok: false, reason: $reason}')"
+  exit 0
+}
+
+output_value() {
+  local key="$1"
+  [ -n "$github_output" ] && [ -f "$github_output" ] || return 0
+  sed -n "s/^${key}=//p" "$github_output" | tail -n 1
+}
+
+if output=$(brew bump "--tap=${tap}" "--${kind}" "--commit-pr-from=${bumps_json}" -- "$entry" 2>&1); then
+  :
+else
+  [ -z "$output" ] || printf '%s\n' "$output" >&2
+  fail_publish commit-pr-from "$output"
+fi
+[ -z "$output" ] || printf '%s\n' "$output" >&2
+
+branch=$(output_value branch)
+pr_json=$(output_value pr)
+if [ -z "$branch" ] || [ -z "$pr_json" ]; then
+  fail_publish commit-pr-from "missing branch or pr in brew bump output"
+fi
+if ! title=$(jq -er '.title' <<<"$pr_json" 2>/dev/null) ||
+  ! body=$(jq -er '.body' <<<"$pr_json" 2>/dev/null); then
+  fail_publish commit-pr-from "invalid pr JSON in brew bump output"
+fi
+
+if output=$(git push origin "$branch" 2>&1); then
+  :
+else
+  [ -z "$output" ] || printf '%s\n' "$output" >&2
+  fail_publish push "$output"
+fi
+[ -z "$output" ] || printf '%s\n' "$output" >&2
+
+if output=$(GH_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-${GH_TOKEN:-}}" \
+  gh pr create --head "$branch" --base main --title "$title" --body "$body" 2>&1); then
+  :
+else
+  [ -z "$output" ] || printf '%s\n' "$output" >&2
+  fail_publish open-pr "$output"
+fi
+[ -z "$output" ] || printf '%s\n' "$output" >&2
+
+version=$(jq -r --arg entry "$entry" '.[$entry].version // empty' "$bumps_json")
+write_result "$(jq -cn --arg entry "$entry" --arg version "$version" \
+  '{entry: $entry, ok: true, version: $version}')"
