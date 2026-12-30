@@ -48,7 +48,9 @@ add_name() {
 }
 
 if [ -d "$tap_path/Casks" ]; then
+  cask_files=$(find "$tap_path/Casks" -type f -name '*.rb' | sort)
   while IFS= read -r file; do
+    [ -n "$file" ] || continue
     entry="$(basename "$file" .rb)"
     qualified="${tap}/${entry}"
     if cask_is_extract_plist "$file"; then
@@ -56,14 +58,16 @@ if [ -d "$tap_path/Casks" ]; then
     else
       casks_linux=$(add_name "$casks_linux" "$qualified")
     fi
-  done < <(find "$tap_path/Casks" -type f -name '*.rb' | sort)
+  done <<< "$cask_files"
 fi
 
 if [ -d "$tap_path/Formula" ]; then
+  formula_files=$(find "$tap_path/Formula" -type f -name '*.rb' | sort)
   while IFS= read -r file; do
+    [ -n "$file" ] || continue
     entry="$(basename "$file" .rb)"
     linux_formulae=$(add_name "$linux_formulae" "${tap}/${entry}")
-  done < <(find "$tap_path/Formula" -type f -name '*.rb' | sort)
+  done <<< "$formula_files"
 fi
 
 bool() {
