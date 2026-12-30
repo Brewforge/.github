@@ -16,7 +16,7 @@ logic is one change instead of three.
 | --- | --- | --- |
 | `.github/workflows/tap-validate.yml` | `validate / Validate` | `actions/tap-setup`, `actions/detect-changes` |
 | `.github/workflows/tap-automerge.yml` | `automerge / Auto merge PRs` | `actions/automerge` |
-| `.github/workflows/tap-bump.yml` | `schedule / Bump` | `actions/tap-setup`, `actions/bump` |
+| `.github/workflows/tap-bump.yml` | `schedule / prepare`, `discover-linux`, `discover-macos`, `merge`, `publish`, `issues` | `actions/tap-setup`, `actions/bump` (`list`, `discover`, `merge`, `publish`, `issue`) |
 | `.github/workflows/tap-rerun-unacquired.yml` | `rerun-unacquired / Re-run runs that never got a runner` | — |
 
 Two things to know about the reference:
@@ -100,14 +100,14 @@ Merges only `CLEAN` / `HAS_HOOKS` / `UNSTABLE` pull requests authored by
 The `workflow_run` trigger is what makes a merge happen when validation finishes
 instead of whenever GitHub feels like running the cron.
 
-## Caller: daily bump
+## Caller: scheduled bump
 
 ```yaml
 name: schedule
 
 on:
   schedule:
-    - cron: "0 6 * * *"
+    - cron: "17 2,5,8,11,14,17,20,23 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -123,28 +123,48 @@ jobs:
     uses: Brewforge/.github/.github/workflows/tap-bump.yml@v1
     with:
       tap: brewforge/chinese
+      assignee: Oscaner
+      label: bump失败
+      offline-audit: cajviewer capcut-cn flowus lceda-pro
     secrets: inherit
 ```
 
-The job runs on `macos-26-intel`: GitHub's hosted macOS arm64 pool is the one
-capacity-constrained (a quarter of the nightly runs never got a runner in
-December 2026), and bump only downloads, hashes and pushes — nothing needs
-arm64. Intel is not immune, which is why the runner watchdog below watches this
-workflow too.
+The caller runs every 3 hours and keeps the UTC 02 round, which lands after the
+mainland mirrors' daily sync. The minute differs per tap (17 for Chinese, 27
+for extras, 37 for more) and stays off the hour, where GitHub queues or drops
+scheduled runs under load.
 
-Both kinds run every time — casks, then formulae — and each one no-ops on a tap
-that has no entries of that kind. One failing entry does not stop the rest: it
-is recorded, the run keeps going, and the job fails at the end with a summary
-table.
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `tap` | — | Required. Tap name as brew sees it, `brewforge/chinese`. |
+| `assignee` | `Oscaner` | Who newly opened tracking issues are assigned to. |
+| `label` | `bump失败` | Label marking the tracking issues. |
+| `offline-audit` | `""` | Same list as the validate caller's `offline-audit`: entries whose upstream a hosted runner cannot reach. They take the `brew bump-cask-pr --no-audit` bypass. |
 
-`actions/bump/scripts/bump-common.sh` holds the shared body:
+The shared workflow runs one pipeline per tap:
 
-- a failed `brew bump-*-pr` is recorded and the remaining entries keep going;
-- `brew livecheck` failures are retried twice first, because one request with a
-  15s cap cannot be told apart from a broken entry;
-- an entry that cannot be bumped gets one open `bump失败` issue, assigned to
-  `assignee`, closed automatically once livecheck resolves again (including the
-  `skip` case, which is a decision, not a flake).
+- `prepare` lists the tap's casks and formulae and splits casks by livecheck
+  strategy. Casks whose livecheck declares `strategy :extract_plist` need a
+  macOS host and go on the macOS leg; every other cask and every formula runs
+  on Linux. The `extract_plist` split is decided by the shared bump action
+  scanning each cask's `livecheck` block (`actions/bump/scripts/list-entries.sh`),
+  not by a handwritten list — do not maintain an exception list by hand.
+- `discover-linux` and `discover-macos` run `brew livecheck` over their leg's
+  entries and bump each outdated entry, recording a proposal, a cooldown, a
+  throttle or a failure per entry. Each leg skips when its list is empty. The
+  macOS leg runs on `macos-26-intel`: GitHub's hosted macOS arm64 pool is the
+  capacity-constrained one, and `extract_plist` only needs a macOS host, not
+  arm64. Intel is not immune, which is why the runner watchdog below watches
+  this workflow too.
+- `merge` combines the leg artifacts into `bumps.json`, the discovery status
+  and the publish matrix entries.
+- `publish` runs one matrix job per proposal, each opening its pull request;
+  one failing entry does not stop the rest.
+- `issues` always runs after discovery and publish and reconciles the
+  `bump失败` tracking issues from whatever artifacts exist: an entry that fails
+  keeps one open issue assigned to `assignee` with label `label`, closed
+  automatically once livecheck resolves again (including the `skip` case,
+  which is a decision, not a flake).
 
 ## Caller: runner watchdog
 
