@@ -51,9 +51,9 @@ first_line() {
 }
 
 fail_publish() {
-  local step="$1" output="$2" first
+  local step="$1" output="$2" code="$3" first
   first=$(first_line "$output")
-  first=${first:-unknown error}
+  [ -n "$first" ] || first="exit ${code}"
   write_result "$(jq -cn --arg entry "$entry" --arg reason "publish ${step}: ${first}" \
     '{entry: $entry, ok: false, reason: $reason}')"
   exit 0
@@ -65,11 +65,11 @@ output_value() {
   sed -n "s/^${key}=//p" "$github_output" | tail -n 1
 }
 
-if output=$(brew bump "--tap=${tap}" "--${kind}" "--commit-pr-from=${bumps_json}" -- "$entry" 2>&1); then
-  :
-else
+rc=0
+output=$(brew bump "--tap=${tap}" "--${kind}" "--commit-pr-from=${bumps_json}" -- "$entry" 2>&1) || rc=$?
+if [ "$rc" -ne 0 ]; then
   [ -z "$output" ] || printf '%s\n' "$output" >&2
-  fail_publish commit-pr-from "$output"
+  fail_publish commit-pr-from "$output" "$rc"
 fi
 [ -z "$output" ] || printf '%s\n' "$output" >&2
 
@@ -82,23 +82,24 @@ if [ -z "$branch" ] || [ -z "$pr_json" ]; then
 fi
 if ! title=$(jq -er '.title' <<<"$pr_json" 2>/dev/null) ||
   ! body=$(jq -er '.body' <<<"$pr_json" 2>/dev/null); then
-  fail_publish commit-pr-from "invalid pr JSON in brew bump output"
+  echo "unparsable pr payload in brew bump output: ${pr_json}" >&2
+  exit 2
 fi
 
-if output=$(git push origin "$branch" 2>&1); then
-  :
-else
+rc=0
+output=$(git push origin "$branch" 2>&1) || rc=$?
+if [ "$rc" -ne 0 ]; then
   [ -z "$output" ] || printf '%s\n' "$output" >&2
-  fail_publish push "$output"
+  fail_publish push "$output" "$rc"
 fi
 [ -z "$output" ] || printf '%s\n' "$output" >&2
 
-if output=$(GH_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-}" \
-  gh pr create --head "$branch" --base main --title "$title" --body "$body" 2>&1); then
-  :
-else
+rc=0
+output=$(GH_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-}" \
+  gh pr create --head "$branch" --base main --title "$title" --body "$body" 2>&1) || rc=$?
+if [ "$rc" -ne 0 ]; then
   [ -z "$output" ] || printf '%s\n' "$output" >&2
-  fail_publish open-pr "$output"
+  fail_publish open-pr "$output" "$rc"
 fi
 [ -z "$output" ] || printf '%s\n' "$output" >&2
 
