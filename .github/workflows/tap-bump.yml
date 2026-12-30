@@ -40,42 +40,53 @@ permissions:
   pull-requests: write
 
 jobs:
-  bump:
-    name: Bump
-    # macOS arm64 runners are the ones GitHub publishes as capacity-constrained
-    # ("jobs targeting macOS arm64 runners may experience longer queue times"):
-    # in December 2026 a quarter of the nightly runs never got one and were
-    # failed with no step executed. This job only downloads artifacts, hashes
-    # them and pushes branches -- nothing needs arm64 -- so it runs on the Intel
-    # pool instead. `macos-26-intel` is the current Intel image; `macos-15-intel`
-    # is deprecated 2027-08-02 and retired 2027-11-29 (actions/runner-images#15456).
-    # Intel is not immune (GitHub says "occasionally"), which is why
-    # tap-rerun-unacquired also watches this workflow.
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      casks_macos: ${{ steps.bump.outputs.casks_macos }}
+      casks_linux: ${{ steps.bump.outputs.casks_linux }}
+      linux_formulae: ${{ steps.bump.outputs.linux_formulae }}
+      has_macos: ${{ steps.bump.outputs.has_macos }}
+      has_linux_casks: ${{ steps.bump.outputs.has_linux_casks }}
+      has_linux_formulae: ${{ steps.bump.outputs.has_linux_formulae }}
     env:
-      TAP: ${{ inputs.tap }}
-      # `brew bump-*-pr` pushes branches with this token; `gh` files the tracking
-      # issues with it, so both act as the bot rather than as github-actions.
       HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
-      GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
-      HOMEBREW_DEVELOPER: 1
-      HOMEBREW_GITHUB_ACTIONS: 1
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_FROM_API: 1
-      OFFLINE_AUDIT: ${{ inputs.offline-audit }}
-      HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
     steps:
       - name: Require the bot token
         shell: bash
         run: |
-          # Without it the bump edits nothing and pushes nowhere, and the failure
-          # would surface as an auth error deep inside `brew bump-*-pr`.
+          # Without it publish edits nothing and pushes nowhere, and the failure
+          # would surface as an auth error deep inside `brew bump`.
           if [ -z "${HOMEBREW_GITHUB_API_TOKEN}" ]; then
             echo "::error::HOMEBREW_GITHUB_API_TOKEN is not set for this repository"
             exit 1
           fi
 
+      - uses: actions/checkout@v7
+
+      - name: List entries
+        id: bump
+        uses: Brewforge/.github/actions/bump@v1
+        with:
+          mode: list
+          tap: ${{ inputs.tap }}
+          tap-path: ${{ github.workspace }}
+
+  discover-linux:
+    needs: prepare
+    if: needs.prepare.outputs.has_linux_casks == 'true' || needs.prepare.outputs.has_linux_formulae == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+      HOMEBREW_DEVELOPER: 1
+      HOMEBREW_GITHUB_ACTIONS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_FROM_API: 1
+      HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
+      HOMEBREW_TEST_BOT_AUTOBUMP: 1
+    steps:
       - uses: actions/checkout@v7
 
       - name: Set up Homebrew
@@ -84,9 +95,208 @@ jobs:
           git-credentials: "true"
           token: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
 
-      - name: Bump
+      - name: Discover Linux entries
         uses: Brewforge/.github/actions/bump@v1
         with:
+          mode: discover
           tap: ${{ inputs.tap }}
-          assignee: ${{ inputs.assignee }}
+          leg: linux
+          offline-audit: ${{ inputs.offline-audit }}
+          cask-names: ${{ needs.prepare.outputs.casks_linux }}
+          formula-names: ${{ needs.prepare.outputs.linux_formulae }}
+          out-dir: bump-leg-linux
+
+      - name: Upload Linux leg
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bump-leg-linux
+          path: bump-leg-linux
+          if-no-files-found: ignore
+
+  discover-macos:
+    needs: prepare
+    if: needs.prepare.outputs.has_macos == 'true'
+    # macOS arm64 hosted runners are the capacity-constrained pool (see
+    # docs/github-hosted-runner-capacity.md); extract_plist casks only need a
+    # macOS host, so this leg runs on the Intel image. `macos-26-intel` is the
+    # current Intel image; `macos-15-intel` is deprecated 2027-08-02 and
+    # retired 2027-11-29 (actions/runner-images#15456). Intel is not immune
+    # (GitHub says "occasionally"), which is why tap-rerun-unacquired also
+    # watches this workflow.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+      HOMEBREW_DEVELOPER: 1
+      HOMEBREW_GITHUB_ACTIONS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_FROM_API: 1
+      HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
+      HOMEBREW_TEST_BOT_AUTOBUMP: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Homebrew
+        uses: Brewforge/.github/actions/tap-setup@v1
+        with:
+          git-credentials: "true"
+          token: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+
+      - name: Discover macOS casks
+        uses: Brewforge/.github/actions/bump@v1
+        with:
+          mode: discover
+          tap: ${{ inputs.tap }}
+          leg: macos
+          offline-audit: ${{ inputs.offline-audit }}
+          cask-names: ${{ needs.prepare.outputs.casks_macos }}
+          out-dir: bump-leg-macos
+
+      - name: Upload macOS leg
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bump-leg-macos
+          path: bump-leg-macos
+          if-no-files-found: ignore
+
+  merge:
+    needs: [discover-linux, discover-macos]
+    # Runs after a skipped discover leg as well: an empty list skips that leg,
+    # and the other leg still has to merge.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      entries: ${{ steps.bump.outputs.entries }}
+      has_entries: ${{ steps.bump.outputs.has_entries }}
+    steps:
+      - name: Prepare legs directory
+        shell: bash
+        run: mkdir -p bump-legs
+
+      # download-artifact has no `if-no-files-found` input: a pattern download
+      # that matches no artifact is a no-op, and the merge treats the empty
+      # legs directory as an empty set.
+      - name: Download discovery legs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bump-leg-*
+          path: bump-legs
+          merge-multiple: true
+
+      - name: Merge discovery legs
+        id: bump
+        uses: Brewforge/.github/actions/bump@v1
+        with:
+          mode: merge
+          legs-dir: bump-legs
+
+      - name: Upload merged bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: bump-merged
+          path: |
+            bumps.json
+            discovery-status.json
+          if-no-files-found: ignore
+
+  publish:
+    needs: merge
+    if: needs.merge.outputs.has_entries == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.merge.outputs.entries || '[]') }}
+    env:
+      HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+      GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
+      GH_REPO: ${{ github.repository }}
+      HOMEBREW_DEVELOPER: 1
+      HOMEBREW_GITHUB_ACTIONS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_FROM_API: 1
+      HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
+      HOMEBREW_TEST_BOT_AUTOBUMP: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Homebrew
+        uses: Brewforge/.github/actions/tap-setup@v1
+        with:
+          git-credentials: "true"
+          token: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+
+      - name: Download merged proposals
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bump-merged
+          path: bundle
+          merge-multiple: true
+
+      - name: Publish ${{ matrix.entry }}
+        uses: Brewforge/.github/actions/bump@v1
+        with:
+          mode: publish
+          qualified: ${{ inputs.tap }}/${{ matrix.entry }}
+          kind: ${{ matrix.kind }}
+          bumps-json: bundle/bumps.json
+          out-dir: publish-out
+
+      - name: Upload publish result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bump-publish-${{ matrix.entry }}
+          path: publish-out/publish/${{ matrix.entry }}.json
+          if-no-files-found: ignore
+
+  issues:
+    needs: [merge, publish]
+    # Reconciles from whatever artifacts exist, so an upstream skip or failure
+    # still reaches the tracking issues.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN || github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Prepare artifact directories
+        shell: bash
+        run: mkdir -p bundle publish-results
+
+      # See the merge job: pattern downloads are a no-op when nothing matches,
+      # and the issue script treats missing inputs as empty sets.
+      - name: Download discovery status
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bump-merged
+          path: bundle
+          merge-multiple: true
+
+      - name: Download publish results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bump-publish-*
+          path: publish-results
+          merge-multiple: true
+
+      - name: Fill missing discovery status with an empty set
+        shell: bash
+        run: |
+          if [ ! -f bundle/discovery-status.json ]; then
+            printf '{"proposals":[],"failures":[],"nonfailures":[]}\n' > bundle/discovery-status.json
+          fi
+
+      - name: Reconcile bump issues
+        uses: Brewforge/.github/actions/bump@v1
+        with:
+          mode: issue
           label: ${{ inputs.label }}
+          assignee: ${{ inputs.assignee }}
+          discovery-status: bundle/discovery-status.json
+          publish-dir: publish-results

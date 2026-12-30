@@ -1,12 +1,71 @@
 name: tap-bump
 description: >-
-  Bump every outdated cask and formula of the tap in the workspace, tracking
-  each entry that cannot be bumped as an issue.
+  One stage of the tap bump pipeline: list the tap's entries, discover one
+  leg, merge the legs, publish one proposal, or reconcile the tracking issues.
 
 inputs:
+  mode:
+    description: >-
+      Pipeline stage to run: `list`, `discover`, `merge`, `publish` or `issue`.
+    required: true
   tap:
     description: Tap to bump, as brew sees it (`brewforge/chinese`).
-    required: true
+    required: false
+    default: ""
+  tap-path:
+    description: Tap checkout on disk (`list` mode).
+    required: false
+    default: ""
+  leg:
+    description: Discovery leg, `linux` or `macos` (`discover` mode).
+    required: false
+    default: ""
+  offline-audit:
+    description: >-
+      Same list as the validate caller's `offline-audit`: entries whose
+      upstream is unreachable from a hosted runner. `brew bump-cask-pr` runs
+      its own `brew audit --online` before opening the pull request and fails
+      there (lceda.cn homepage answers 403), so the offline bypass passes
+      `--no-audit` for them; validation still audits the pull request
+      afterwards.
+    required: false
+    default: ""
+  cask-names:
+    description: Space-separated qualified cask names this leg discovers.
+    required: false
+    default: ""
+  formula-names:
+    description: Space-separated qualified formula names this leg discovers.
+    required: false
+    default: ""
+  out-dir:
+    description: Directory the stage writes its output to.
+    required: false
+    default: ""
+  legs-dir:
+    description: Directory holding the discovery legs to merge (`merge` mode).
+    required: false
+    default: ""
+  qualified:
+    description: Fully qualified `<tap>/<entry>` name of the publish cell.
+    required: false
+    default: ""
+  kind:
+    description: Entry kind of the publish cell, `cask` or `formula`.
+    required: false
+    default: ""
+  bumps-json:
+    description: Merged proposal map the publish cell reads.
+    required: false
+    default: ""
+  discovery-status:
+    description: Discovery status JSON the issue stage reads.
+    required: false
+    default: ""
+  publish-dir:
+    description: Directory holding the publish results the issue stage reads.
+    required: false
+    default: ""
   assignee:
     description: Who newly opened failure issues are assigned to.
     required: false
@@ -16,27 +75,94 @@ inputs:
     required: false
     default: bump失败
 
+outputs:
+  casks_macos:
+    description: Space-separated qualified casks on the macOS discovery leg.
+    value: ${{ steps.list.outputs.casks_macos }}
+  casks_linux:
+    description: Space-separated qualified casks on the Linux discovery leg.
+    value: ${{ steps.list.outputs.casks_linux }}
+  linux_formulae:
+    description: Space-separated qualified formulae on the Linux discovery leg.
+    value: ${{ steps.list.outputs.linux_formulae }}
+  has_macos:
+    description: Whether the macOS discovery list is non-empty.
+    value: ${{ steps.list.outputs.has_macos }}
+  has_linux_casks:
+    description: Whether the Linux cask discovery list is non-empty.
+    value: ${{ steps.list.outputs.has_linux_casks }}
+  has_linux_formulae:
+    description: Whether the Linux formula discovery list is non-empty.
+    value: ${{ steps.list.outputs.has_linux_formulae }}
+  entries:
+    description: JSON array of `{"entry","kind"}` publish cells.
+    value: ${{ steps.merge.outputs.entries }}
+  has_entries:
+    description: Whether the merged proposal list is non-empty.
+    value: ${{ steps.merge.outputs.has_entries }}
+
 runs:
   using: composite
   steps:
-    # The checkout is the source of truth: `brew bump-*-pr` works in the tap
-    # repository, which setup-homebrew has tapped but not populated.
-    - name: Run the bump scripts
+    - name: Check mode
       shell: bash
       env:
-        BUMP_TAP: ${{ inputs.tap }}
-        BUMP_ASSIGNEE: ${{ inputs.assignee }}
-        BUMP_LABEL: ${{ inputs.label }}
-        BUMP_REPOSITORY: ${{ github.repository }}
+        MODE: ${{ inputs.mode }}
       run: |
-        set -euo pipefail
-        tap_repo="$(brew --repository "$BUMP_TAP")"
-        rsync -lrv --exclude=.git "$GITHUB_WORKSPACE/" "$tap_repo/"
-        cd "$tap_repo"
+        case "$MODE" in
+          list | discover | merge | publish | issue) ;;
+          *)
+            echo "::error::unknown bump mode: $MODE" >&2
+            exit 1
+            ;;
+        esac
 
-        # Both kinds always run: a failing cask must not hide the formulae, so
-        # the exit codes are collected and the step fails once both are done.
-        status=0
-        bash "${{ github.action_path }}/scripts/bump-casks.sh" || status=1
-        bash "${{ github.action_path }}/scripts/bump-formulae.sh" || status=1
-        exit "$status"
+    - name: List entries
+      id: list
+      if: inputs.mode == 'list'
+      shell: bash
+      env:
+        TAP: ${{ inputs.tap }}
+        TAP_PATH: ${{ inputs.tap-path }}
+      run: bash "${{ github.action_path }}/scripts/list-entries.sh"
+
+    - name: Discover leg
+      if: inputs.mode == 'discover'
+      shell: bash
+      env:
+        LEG: ${{ inputs.leg }}
+        TAP: ${{ inputs.tap }}
+        OFFLINE_AUDIT: ${{ inputs.offline-audit }}
+        CASK_NAMES: ${{ inputs.cask-names }}
+        FORMULA_NAMES: ${{ inputs.formula-names }}
+        OUT_DIR: ${{ inputs.out-dir }}
+      run: bash "${{ github.action_path }}/scripts/bump-discover.sh"
+
+    - name: Merge discovery legs
+      id: merge
+      if: inputs.mode == 'merge'
+      shell: bash
+      env:
+        LEGS_DIR: ${{ inputs.legs-dir }}
+      run: bash "${{ github.action_path }}/scripts/merge-discovery.sh" "$LEGS_DIR"
+
+    - name: Publish proposal
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        BUMPS_JSON: ${{ inputs.bumps-json }}
+        QUALIFIED: ${{ inputs.qualified }}
+        KIND: ${{ inputs.kind }}
+        OUT_DIR: ${{ inputs.out-dir }}
+      run: bash "${{ github.action_path }}/scripts/bump-publish.sh" "$QUALIFIED" "$KIND" "$OUT_DIR"
+
+    - name: Reconcile bump issues
+      if: inputs.mode == 'issue'
+      shell: bash
+      env:
+        LABEL: ${{ inputs.label }}
+        ASSIGNEE: ${{ inputs.assignee }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        DISCOVERY_STATUS: ${{ inputs.discovery-status }}
+        PUBLISH_DIR: ${{ inputs.publish-dir }}
+      run: bash "${{ github.action_path }}/scripts/bump-issue.sh" "$DISCOVERY_STATUS" "$PUBLISH_DIR"
