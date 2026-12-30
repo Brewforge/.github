@@ -104,46 +104,75 @@ discover_candidate() {
   printf '%s\n' "$record" >>"$status_file"
 }
 
-discover_kind() {
-  local kind="$1" names="$2"
-  local json="${work_dir}/${kind}-livecheck.json"
-  local -a name_args
-  local entry class detail rc=0
+run_livecheck() {
+  local kind="$1" out="$2"
+  shift 2
+  local -a flags
+  local rc=0
 
-  read -r -a name_args <<<"$names"
   case "$kind:$leg" in
-    cask:macos)
-      brew livecheck --json --cask --extract-plist -- "${name_args[@]}" >"$json" || rc=$?
-      ;;
-    cask:linux)
-      brew livecheck --json --cask -- "${name_args[@]}" >"$json" || rc=$?
-      ;;
-    *)
-      brew livecheck --json --formula -- "${name_args[@]}" >"$json" || rc=$?
-      ;;
+    cask:macos) flags=(--cask --extract-plist) ;;
+    cask:linux) flags=(--cask) ;;
+    *) flags=(--formula) ;;
   esac
+
+  brew livecheck --json "${flags[@]}" -- "$@" >"$out" || rc=$?
 
   # Homebrew prints the whole JSON array before exiting non-zero whenever any
   # entry's check raised (that entry carries `status: "error"`), so the array
   # is what the leg classifies and only an unparseable result truncates it.
-  if ! jq -e 'type == "array"' "$json" >/dev/null 2>&1; then
+  if ! jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
     echo "livecheck for ${kind} produced no JSON array (exit ${rc})" >&2
     exit 1
   fi
   if [ "$rc" -ne 0 ]; then
     echo "livecheck for ${kind} exited ${rc}; classifying its JSON array" >&2
   fi
+}
 
-  "$script_dir/classify-livecheck.sh" "$json" |
-    while IFS=$'\t' read -r entry class detail; do
-      [ -n "$entry" ] || continue
-      if [ "$class" = "candidate" ]; then
-        discover_candidate "$kind" "$entry" "$detail"
-      else
-        jq -cn --arg entry "$entry" --arg class "$class" --arg detail "$detail" \
-          '{entry: $entry, class: $class, detail: $detail}' >>"$status_file"
-      fi
-    done
+discover_kind() {
+  local kind="$1" names="$2"
+  local json="${work_dir}/${kind}-livecheck.json"
+  local classified="${work_dir}/${kind}-classified.tsv"
+  local retry_json="${work_dir}/${kind}-retry.json"
+  local retry_classified="${work_dir}/${kind}-retry.tsv"
+  local entry class detail
+  local -a name_args
+  local -a retry_args
+
+  read -r -a name_args <<<"$names"
+  run_livecheck "$kind" "$json" "${name_args[@]}"
+  "$script_dir/classify-livecheck.sh" "$json" >"$classified"
+
+  # A cross-border connect timeout surfaces as `status: "error"` for an entry
+  # whose livecheck is fine (the same entry is ok on the next run, and locally).
+  # Retry those entries once and replace their rows with the retry's result; an
+  # entry still error after the retry stays a failure.
+  retry_args=()
+  while IFS=$'\t' read -r entry class _; do
+    if [ "$class" = "error" ]; then
+      retry_args+=("${tap}/${entry}")
+    fi
+  done <"$classified"
+  if [ "${#retry_args[@]}" -gt 0 ]; then
+    echo "retrying livecheck for ${#retry_args[@]} error entries in the ${kind} ${leg} leg" >&2
+    run_livecheck "$kind" "$retry_json" "${retry_args[@]}"
+    "$script_dir/classify-livecheck.sh" "$retry_json" >"$retry_classified"
+    awk -F'\t' 'NR==FNR { if ($1 != "") keep[$1] = 1; next } !($1 in keep)' \
+      "$retry_classified" "$classified" >"${classified}.kept"
+    cat "$retry_classified" >>"${classified}.kept"
+    mv "${classified}.kept" "$classified"
+  fi
+
+  while IFS=$'\t' read -r entry class detail; do
+    [ -n "$entry" ] || continue
+    if [ "$class" = "candidate" ]; then
+      discover_candidate "$kind" "$entry" "$detail"
+    else
+      jq -cn --arg entry "$entry" --arg class "$class" --arg detail "$detail" \
+        '{entry: $entry, class: $class, detail: $detail}' >>"$status_file"
+    fi
+  done <"$classified"
 }
 
 if [ "$leg" = "macos" ]; then

@@ -151,7 +151,10 @@ The shared workflow runs one pipeline per tap:
   not by a handwritten list — do not maintain an exception list by hand.
 - `discover-linux` and `discover-macos` run `brew livecheck` over their leg's
   entries and bump each outdated entry, recording a proposal, a cooldown, a
-  throttle or a failure per entry. Each leg skips when its list is empty. The
+  throttle or a failure per entry. An entry whose livecheck reports
+  `status: error` is retried once before it counts as a failure — a hosted
+  runner's cross-border connect timeout is transient (the same entry is ok on
+  the next run). Each leg skips when its list is empty. The
   macOS leg runs on `macos-26-intel`: GitHub's hosted macOS arm64 pool is the
   capacity-constrained one, and `extract_plist` only needs a macOS host, not
   arm64. Intel is not immune, which is why the runner watchdog below watches
