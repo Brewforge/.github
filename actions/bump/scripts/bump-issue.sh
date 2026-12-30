@@ -55,8 +55,8 @@ while IFS= read -r entry; do
   [ -n "$entry" ] || continue
   result="${publish_dir}/${entry}.json"
   if [ ! -f "$result" ]; then
-    echo "missing publish result for proposal: $entry" >&2
-    exit 2
+    echo "notice: ${entry} publish result missing — skipped"
+    continue
   fi
   if ! jq -e --arg entry "$entry" '.entry == $entry and (.ok | type == "boolean")' "$result" >/dev/null; then
     echo "unexpected publish result: $result" >&2
@@ -86,6 +86,7 @@ jq -c --slurpfile publish "$publish_file" '
 
   ($publish[0]) as $publish
   | [ (.proposals[] as $entry
+      | select($publish | has($entry))
       | $publish[$entry] as $result
       | if $result.ok then
           if $result.class == "already-open-pr" then

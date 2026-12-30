@@ -222,7 +222,11 @@ jobs:
       HOMEBREW_RELOCATABLE_INSTALL_NAMES: 1
       HOMEBREW_TEST_BOT_AUTOBUMP: 1
     steps:
+      # Leave the checkout credential out of the git config so the bot token
+      # written by tap-setup is the one `git push` authenticates with.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Homebrew
         uses: Brewforge/.github/actions/tap-setup@v1
@@ -269,8 +273,9 @@ jobs:
         shell: bash
         run: mkdir -p bundle publish-results
 
-      # See the merge job: pattern downloads are a no-op when nothing matches,
-      # and the issue script treats missing inputs as empty sets.
+      # See the merge job: pattern downloads are a no-op when nothing matches.
+      # A missing discovery status is filled with an empty set below; a proposal
+      # whose publish result artifact is absent is skipped with a notice.
       - name: Download discovery status
         uses: actions/download-artifact@v8
         with:

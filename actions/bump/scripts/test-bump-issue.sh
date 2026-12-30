@@ -112,6 +112,15 @@ expect_failure() {
   run_subject >"${case_dir}/stdout" 2>"${case_dir}/stderr" || run_failure_status=$?
 }
 
+expect_run() {
+  run_status=0
+  run_subject >"${case_dir}/stdout" 2>"${case_dir}/stderr" || run_status=$?
+}
+
+run_output() {
+  cat "${case_dir}/stdout" "${case_dir}/stderr"
+}
+
 call_seq() {
   jq -r '
     [ .[0], .[1],
@@ -396,11 +405,23 @@ if [ "$run_failure_status" -ne 0 ]; then pass "unknown-class: exits non-zero"; e
 assert_eq "unknown-class: no gh calls" "0" "$(call_count)"
 
 begin_case missing-publish
-jq -n '{proposals: ["gamma"], failures: [], nonfailures: []}' >"$status"
+jq -n '{
+  proposals: ["gamma"],
+  failures: [{entry: "alpha", reason: "Error: alpha broke"}],
+  nonfailures: [{entry: "beta", class: "uptodate", detail: "1.0"}]
+}' >"$status"
+add_issue 1 "bump 失败：alpha" CLOSED "$(printf 'intro\n\n```\nError: previous\n```\n')"
+add_issue 2 "bump 失败：beta" OPEN "existing body"
+add_issue 30 "bump 失败：gamma" OPEN "existing body"
 finish_issues
-expect_failure
-if [ "$run_failure_status" -ne 0 ]; then pass "missing-publish: exits non-zero"; else fail "missing-publish: exits non-zero" "exit 0"; fi
-assert_eq "missing-publish: no gh calls" "0" "$(call_count)"
+expect_run
+if [ "$run_status" -eq 0 ]; then pass "missing-publish: exits 0"; else fail "missing-publish: exits 0" "exit ${run_status}"; fi
+assert_contains "missing-publish: notice names the skipped entry" "$(run_output)" \
+  "notice: gamma publish result missing — skipped"
+assert_eq "missing-publish: other entries still handled" \
+  "$(printf 'issue list\nissue reopen 1\nissue comment 1\nissue edit 1\nissue list\nissue close 2')" "$(call_seq)"
+assert_eq "missing-publish: no gh call touches the skipped entry" "0" \
+  "$(jq -s '[ .[] | select(index("bump 失败：gamma")) ] | length' "$log")"
 
 begin_case duplicate-entry
 jq -n '{
