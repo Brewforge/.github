@@ -59,8 +59,8 @@ fi
 
 jq -s '.' "$status_source" >"${work_dir}/status.json"
 
-# Livecheck `error` rows and per-entry `failure` rows are both discovery
-# failures; every other class except `proposal` is a nonfailure.
+# Livecheck `error` (spec §1) and per-entry `failure` both feed the discovery
+# failure list.
 jq '
   def is_failure: .class == "failure" or .class == "error";
   {
