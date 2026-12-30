@@ -190,6 +190,50 @@ assert_contains "changed-class: comment carries run link" "$comment" "$run_url"
 assert_eq "changed-class: block first line rewritten, rest kept" \
   "$(printf 'intro\n\n```\nError: new\ndetail line\n```\n\nfooter\n')" "$(call_arg 3 --body)"
 
+begin_case empty-reason
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: ""}], nonfailures: []}' >"$status"
+finish_issues
+run_subject
+assert_eq "empty-reason: creates the issue" "$(printf 'issue list\nissue create')" "$(call_seq)"
+body=$(call_arg 2 --body)
+assert_contains "empty-reason: declared fallback class" "$body" "$(printf '```\nfailure: no output\n```')"
+assert_not_contains "empty-reason: no null class" "$body" "null"
+
+begin_case empty-reason-existing
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: ""}], nonfailures: []}' >"$status"
+add_issue 3 "bump 失败：alpha" OPEN "$(printf 'intro\n\n```\nError: old\n```\n')"
+finish_issues
+run_subject
+assert_eq "empty-reason-existing: comment then edit" "$(printf 'issue list\nissue comment 3\nissue edit 3')" "$(call_seq)"
+assert_contains "empty-reason-existing: comment records the fallback" "$(call_arg 2 --body)" "failure: no output"
+assert_eq "empty-reason-existing: block rewritten to the fallback" \
+  "$(printf 'intro\n\n```\nfailure: no output\n```\n')" "$(call_arg 3 --body)"
+
+begin_case reason-block-after-heading
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: new"}], nonfailures: []}' >"$status"
+add_issue 5 "bump 失败：alpha" OPEN \
+  "$(printf '手工说明\n\n```\nbrew install demo\n```\n\n## 失败原因\n\n```\nError: old\ndetail line\n```\n')"
+finish_issues
+run_subject
+assert_eq "reason-block: comment then edit" "$(printf 'issue list\nissue comment 5\nissue edit 5')" "$(call_seq)"
+comment=$(call_arg 2 --body)
+assert_contains "reason-block: old class read from the reason block" "$comment" "失败原因变化：Error: old → Error: new"
+assert_not_contains "reason-block: snippet text never used as class" "$comment" "brew install demo"
+assert_eq "reason-block: reason block rewritten, earlier snippet untouched" \
+  "$(printf '手工说明\n\n```\nbrew install demo\n```\n\n## 失败原因\n\n```\nError: new\ndetail line\n```\n')" \
+  "$(call_arg 3 --body)"
+
+begin_case reason-block-missing-after-heading
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: fresh"}], nonfailures: []}' >"$status"
+add_issue 6 "bump 失败：alpha" OPEN \
+  "$(printf '手工说明\n\n```\nbrew install demo\n```\n\n## 失败原因\n')"
+finish_issues
+run_subject
+assert_eq "heading-no-block: comment then edit" "$(printf 'issue list\nissue comment 6\nissue edit 6')" "$(call_seq)"
+assert_eq "heading-no-block: block appended after the body" \
+  "$(printf '手工说明\n\n```\nbrew install demo\n```\n\n## 失败原因\n\n```\nError: fresh\n```\n')" \
+  "$(call_arg 3 --body)"
+
 begin_case no-block
 jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: fresh"}], nonfailures: []}' >"$status"
 add_issue 4 "bump 失败：alpha" OPEN "手工写过的正文"

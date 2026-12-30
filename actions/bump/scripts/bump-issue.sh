@@ -69,6 +69,8 @@ done < <(jq -r '.proposals[]' "$status_file")
 
 plan_file="${work_dir}/plan.jsonl"
 jq -c --slurpfile publish "$publish_file" '
+  def failure_fallback: "failure: no output";
+
   def close_text:
     if .class == "uptodate" then "已是最新（livecheck 无更新）"
     elif .class == "skipped" then (if .detail == "" then "skipped" else "skipped: \(.detail)" end)
@@ -99,8 +101,12 @@ jq -c --slurpfile publish "$publish_file" '
     , (.failures[] | {entry: .entry, kind: "failure", text: .reason})
     , (.nonfailures[] | . + {kind: "close", text: close_text} | {entry, kind, text})
     ]
-  | map(if .kind == "failure" then .text |= (gsub("\r"; "") | split("\n")[0]) else . end)
-  | if any(.text == "") then error("empty reason or close text") else . end
+  | map(
+      if .kind == "failure" then
+        .text |= ((gsub("\r"; "") | split("\n")[0]) // "")
+        | if .text == "" then .text = failure_fallback else . end
+      else . end)
+  | if any(.text == "") then error("empty close text") else . end
   | if (map(.entry) | length) != (map(.entry) | unique | length) then
       error("duplicate entries across discovery status sections")
     else . end
@@ -116,34 +122,47 @@ issue_list() {
     --json number,title,state,body
 }
 
-# The first fenced block in the body is the reason block; its first line is
-# the failure class.
+# One locator shared by reason_class and rewrite_body so the class compared is
+# the class rewritten; the first-fence fallback serves legacy bodies whose
+# heading was never added.
+reason_block_jq='
+  def fence: test("^\\s*```");
+  def reason_heading: test("^\\s*## 失败原因\\s*$");
+  def reason_fence($lines):
+    ([range(0; $lines | length) | select($lines[.] | reason_heading)]) as $headings
+    | if ($headings | length) > 0 then
+        ([range($headings[0] + 1; $lines | length) | select($lines[.] | fence)]) as $after
+        | if ($after | length) > 0 then $after[0] else null end
+      else
+        ([range(0; $lines | length) | select($lines[.] | fence)]) as $fences
+        | if ($fences | length) > 0 then $fences[0] else null end
+      end;
+'
+
 reason_class() {
-  jq -rn --arg body "$1" '
-    def fence: test("^\\s*```");
+  jq -rn --arg body "$1" "${reason_block_jq}"'
     ($body | split("\n")) as $lines
-    | ([range(0; $lines | length) | select($lines[.] | fence)]) as $fences
-    | if ($fences | length) > 0
-         and ($fences[0] + 1) < ($lines | length)
-         and ($lines[$fences[0] + 1] | fence | not)
-      then $lines[$fences[0] + 1]
+    | reason_fence($lines) as $at
+    | if $at != null
+         and ($at + 1) < ($lines | length)
+         and ($lines[$at + 1] | fence | not)
+      then $lines[$at + 1]
       else ""
       end
   '
 }
 
 rewrite_body() {
-  jq -rn --arg body "$1" --arg reason "$2" '
-    def fence: test("^\\s*```");
+  jq -rn --arg body "$1" --arg reason "$2" "${reason_block_jq}"'
     ($body | split("\n")) as $lines
-    | ([range(0; $lines | length) | select($lines[.] | fence)]) as $fences
-    | if ($fences | length) > 0
-         and ($fences[0] + 1) < ($lines | length)
-         and ($lines[$fences[0] + 1] | fence | not)
+    | reason_fence($lines) as $at
+    | if $at != null
+         and ($at + 1) < ($lines | length)
+         and ($lines[$at + 1] | fence | not)
       then
-        ($lines[0:$fences[0] + 1] + [$reason] + $lines[$fences[0] + 2:]) | join("\n")
-      elif ($fences | length) > 0 then
-        ($lines[0:$fences[0] + 1] + [$reason] + $lines[$fences[0] + 1:]) | join("\n")
+        ($lines[0:$at + 1] + [$reason] + $lines[$at + 2:]) | join("\n")
+      elif $at != null then
+        ($lines[0:$at + 1] + [$reason] + $lines[$at + 1:]) | join("\n")
       elif $body == "" then
         "```\n" + $reason + "\n```\n"
       elif ($body | endswith("\n")) then
