@@ -234,6 +234,29 @@ assert_eq "heading-no-block: block appended after the body" \
   "$(printf '手工说明\n\n```\nbrew install demo\n```\n\n## 失败原因\n\n```\nError: fresh\n```\n')" \
   "$(call_arg 3 --body)"
 
+begin_case empty-reason-heading-later-fence
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: new"}], nonfailures: []}' >"$status"
+add_issue 7 "bump 失败：alpha" OPEN \
+  "$(printf '## 失败原因\n\n（未填写）\n\n## 其它\n\n```\nbrew install demo\n```\n')"
+finish_issues
+run_subject
+assert_eq "later-fence: comment then edit" "$(printf 'issue list\nissue comment 7\nissue edit 7')" "$(call_seq)"
+comment=$(call_arg 2 --body)
+assert_contains "later-fence: new class recorded as the class" "$comment" "失败原因：Error: new"
+assert_not_contains "later-fence: later-section snippet never used as class" "$comment" "brew install demo"
+assert_eq "later-fence: reason block added inside the reason section, later snippet untouched" \
+  "$(printf '## 失败原因\n\n```\nError: new\n```\n\n（未填写）\n\n## 其它\n\n```\nbrew install demo\n```\n')" \
+  "$(call_arg 3 --body)"
+rewritten_later_fence=$(call_arg 3 --body)
+
+begin_case later-fence-stable
+jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: new"}], nonfailures: []}' >"$status"
+add_issue 7 "bump 失败：alpha" OPEN "$rewritten_later_fence"
+finish_issues
+run_subject
+assert_eq "later-fence: rewritten body keeps the class on the next run" \
+  "$(printf 'issue list\nissue edit 7')" "$(call_seq)"
+
 begin_case no-block
 jq -n '{proposals: [], failures: [{entry: "alpha", reason: "Error: fresh"}], nonfailures: []}' >"$status"
 add_issue 4 "bump 失败：alpha" OPEN "手工写过的正文"

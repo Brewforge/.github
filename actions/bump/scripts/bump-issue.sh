@@ -127,12 +127,18 @@ issue_list() {
 # heading was never added.
 reason_block_jq='
   def fence: test("^\\s*```");
+  def heading: test("^\\s*#{1,6}\\s");
   def reason_heading: test("^\\s*## 失败原因\\s*$");
+  def heading_at($lines):
+    [range(0; $lines | length) | select($lines[.] | reason_heading)]
+    | if length > 0 then .[0] else null end;
   def reason_fence($lines):
-    ([range(0; $lines | length) | select($lines[.] | reason_heading)]) as $headings
-    | if ($headings | length) > 0 then
-        ([range($headings[0] + 1; $lines | length) | select($lines[.] | fence)]) as $after
-        | if ($after | length) > 0 then $after[0] else null end
+    heading_at($lines) as $start
+    | if $start != null then
+        ([range($start + 1; $lines | length) | select($lines[.] | heading)]) as $next
+        | (if ($next | length) > 0 then $next[0] else ($lines | length) end) as $stop
+        | ([range($start + 1; $stop) | select($lines[.] | fence)]) as $in_section
+        | if ($in_section | length) > 0 then $in_section[0] else null end
       else
         ([range(0; $lines | length) | select($lines[.] | fence)]) as $fences
         | if ($fences | length) > 0 then $fences[0] else null end
@@ -156,6 +162,7 @@ rewrite_body() {
   jq -rn --arg body "$1" --arg reason "$2" "${reason_block_jq}"'
     ($body | split("\n")) as $lines
     | reason_fence($lines) as $at
+    | heading_at($lines) as $heading
     | if $at != null
          and ($at + 1) < ($lines | length)
          and ($lines[$at + 1] | fence | not)
@@ -163,6 +170,9 @@ rewrite_body() {
         ($lines[0:$at + 1] + [$reason] + $lines[$at + 2:]) | join("\n")
       elif $at != null then
         ($lines[0:$at + 1] + [$reason] + $lines[$at + 1:]) | join("\n")
+      elif $heading != null then
+        ($lines[0:$heading + 1] + ["", "```", $reason, "```"] + $lines[$heading + 1:])
+        | join("\n")
       elif $body == "" then
         "```\n" + $reason + "\n```\n"
       elif ($body | endswith("\n")) then
