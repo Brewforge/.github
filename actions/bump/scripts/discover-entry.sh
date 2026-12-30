@@ -44,8 +44,16 @@ brew_args=()
 if [ "$mode" = "main" ]; then
   brew_args=(bump "--${kind}" "--write-pr-to=${work_dir}" -- "$qualified")
 else
+  if [ "$kind" != "cask" ]; then
+    echo "offline mode only applies to casks: $qualified" >&2
+    exit 2
+  fi
   brew_args=(bump-cask-pr --no-audit "--write-pr-to=${work_dir}")
-  if [ -n "${VERSION_ARM:-}" ] && [ -n "${VERSION_INTEL:-}" ]; then
+  if [ -n "${VERSION_ARM:-}" ] || [ -n "${VERSION_INTEL:-}" ]; then
+    if [ -z "${VERSION_ARM:-}" ] || [ -z "${VERSION_INTEL:-}" ]; then
+      echo "per-arch offline mode needs both VERSION_ARM and VERSION_INTEL" >&2
+      exit 2
+    fi
     brew_args+=("--version-arm=${VERSION_ARM}" "--version-intel=${VERSION_INTEL}")
   elif [ -n "${VERSION_LATEST:-}" ]; then
     brew_args+=("--version=${VERSION_LATEST}")
